@@ -65,7 +65,10 @@ subtest 'Tools' => sub {
 
   legacy(5, 'tools/call', {name => 'echo', arguments => {}})
     ->status_is(200)
-    ->json_is('/error/message' => 'Invalid arguments');
+    ->json_is('/result/isError' => 1)
+    ->json_is('/result/content/0/text' => "Invalid arguments for tool 'echo'");
+
+  legacy(5, 'tools/call', {name => 'echo', arguments => 'hi'})->status_is(200)->json_is('/error/code' => -32602);
 };
 
 subtest 'Prompts and resources' => sub {

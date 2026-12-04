@@ -197,8 +197,9 @@ subtest 'MCP endpoint' => sub {
   };
 
   subtest 'Invalid tool arguments' => sub {
-    eval { $client->call_tool('echo', {just => 'a test'}) };
-    like $@, qr/Error -32602: Invalid arguments/, 'right error';
+    my $result = $client->call_tool('echo', {just => 'a test'});
+    ok $result->{isError}, 'is error';
+    is $result->{content}[0]{text}, "Invalid arguments for tool 'echo'", 'right error';
   };
 
   subtest 'List prompts' => sub {

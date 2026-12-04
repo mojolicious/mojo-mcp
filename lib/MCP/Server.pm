@@ -175,7 +175,11 @@ sub _handle_tools_call ($self, $params, $id, $context) {
   return _jsonrpc_error(INVALID_PARAMS, "Tool '$name' not found", $id)
     unless my $tool = first { $_->name eq $name } @{$self->_tools($context)};
   if (my $err = $self->_check_scope($tool, $context, $id)) { return $err }
-  return _jsonrpc_error(INVALID_PARAMS, 'Invalid arguments', $id) if $tool->validate_input($args);
+  return _jsonrpc_error(INVALID_PARAMS, 'Invalid arguments', $id) unless ref $args eq 'HASH';
+
+  # Arguments that fail the input schema are tool execution errors, so the model can correct them
+  return $self->_respond($tool->text_result("Invalid arguments for tool '$name'", 1), $id, $context)
+    if $tool->validate_input($args);
   $self->_state($context, $params, 'tools/call', $name);
 
   return $self->_respond($tool->call($args, $context), $id, $context);

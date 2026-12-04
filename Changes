@@ -1,5 +1,8 @@
 
 0.16  UNRELEASED
+  - Tool arguments that do not match the input schema are now reported as a tool execution error with isError set,
+    as the specification requires, instead of an INVALID_PARAMS error, so the model can correct them. Arguments
+    that are not an object are still answered with INVALID_PARAMS.
 
 0.15  2026-07-30
   - Updated to MCP protocol revision 2026-07-28, which makes the protocol stateless. This is a breaking change for
