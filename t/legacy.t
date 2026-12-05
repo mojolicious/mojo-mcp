@@ -8,6 +8,7 @@ use MCP::Constants qw(HEADER_MISMATCH META_CLIENT_CAPABILITIES META_PROTOCOL_VER
   qw(PROTOCOL_VERSION);
 use MCP::Server;
 use Mojo::File qw(curfile);
+use Mojo::JSON qw(true);
 use lib curfile->dirname->child('lib')->to_string;
 use MCPStdioTest;
 
@@ -65,7 +66,7 @@ subtest 'Tools' => sub {
 
   legacy(5, 'tools/call', {name => 'echo', arguments => {}})
     ->status_is(200)
-    ->json_is('/result/isError' => 1)
+    ->json_is('/result/isError'        => true)
     ->json_is('/result/content/0/text' => "Invalid arguments for tool 'echo'");
 
   legacy(5, 'tools/call', {name => 'echo', arguments => 'hi'})->status_is(200)->json_is('/error/code' => -32602);
