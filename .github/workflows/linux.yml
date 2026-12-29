@@ -6,6 +6,8 @@ on:
     tags-ignore:
       - '*'
   pull_request:
+permissions:
+  contents: read
 jobs:
   perl:
     runs-on: ubuntu-latest
@@ -26,6 +28,7 @@ jobs:
       - name: Install dependencies
         run: |
           cpanm -n --installdeps .
+          cpanm -n Test::Pod Test::Pod::Coverage
       - name: Run tests
         run: prove -l t
         env:
