@@ -1,6 +1,7 @@
 package MCP::Server::Subscription;
 use Mojo::Base -base, -signatures;
 
+use List::Util     qw(first);
 use MCP::Constants qw(META_SUBSCRIPTION_ID);
 use Mojo::JSON     qw(true);
 
@@ -21,7 +22,10 @@ sub acknowledgement ($self) {
 
 sub honoured ($self) {
   my $requested = $self->notifications;
-  return {map { $_ => true } grep { $requested->{$_} } sort values %{(FILTERS)}};
+  my $honoured  = {map { $_ => true } grep { $requested->{$_} } values %{(FILTERS)}};
+  my $uris      = $self->_uris;
+  $honoured->{resourceSubscriptions} = $uris if @$uris;
+  return $honoured;
 }
 
 sub notification ($self, $method, $params = {}) {
@@ -29,9 +33,17 @@ sub notification ($self, $method, $params = {}) {
   return {jsonrpc => '2.0', method => $method, params => {%$params, _meta => $meta}};
 }
 
-sub wants ($self, $method) {
+sub wants ($self, $method, $params = {}) {
+  if ($method eq 'notifications/resources/updated') {
+    return defined(first { $_ eq $params->{uri} } @{$self->_uris}) ? 1 : 0;
+  }
   return undef unless my $key = FILTERS->{$method};
   return $self->notifications->{$key} ? 1 : 0;
+}
+
+sub _uris ($self) {
+  my $uris = $self->notifications->{resourceSubscriptions};
+  return ref $uris eq 'ARRAY' ? $uris : [];
 }
 
 1;
@@ -108,8 +120,10 @@ C<_meta.io.modelcontextprotocol/subscriptionId>.
 =head2 wants
 
   my $bool = $subscription->wants('notifications/tools/list_changed');
+  my $bool = $subscription->wants('notifications/resources/updated', {uri => 'file:///path/to/resource.txt'});
 
-Returns true if the given notification method was requested in L</"notifications">.
+Returns true if the given notification method was requested in L</"notifications">. Resource updates have to be
+requested for the exact URI.
 
 =head1 SEE ALSO
 

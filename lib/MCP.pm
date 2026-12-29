@@ -265,6 +265,15 @@ A plain string becomes a user message, and L<MCP::Prompt/"text_prompt"> gives yo
 
   return $prompt->text_prompt('You are a Perl mentor.', 'assistant');
 
+Clients can suggest argument values while the user is typing, if you tell them what to suggest. The same works for the
+values of L</"Resource templates">.
+
+  completions => {
+    module => sub ($prompt, $value, $args) {
+      return [grep {/^\Q$value/i} qw(Mojo::Base Mojo::DOM Mojo::Promise Mojo::UserAgent)];
+    }
+  }
+
 =head2 Resources
 
 Resources are documents a client can read and attach to a conversation, identified by URI.
@@ -283,6 +292,35 @@ Resources are documents a client can read and attach to a conversation, identifi
 
 Resources take no arguments, only the URI they were registered with. For binary content use
 L<MCP::Resource/"binary_resource">, which base64 encodes it for you.
+
+=head2 Resource templates
+
+Documents that are too many to list get a template instead, and your code receives whatever the client filled in.
+
+  $server->resource_template(
+    uri_template => 'perl://config/{key}',
+    name         => 'perl_config_value',
+    description  => 'A single value from the configuration of the Perl interpreter',
+    code         => sub ($resource, $args) {
+      return undef unless exists $Config{$args->{key}};
+      return $Config{$args->{key}} // '';
+    }
+  );
+
+A template matches every URI of the right shape, so returning C<undef> is how you say that there is nothing there.
+Treat the values like any other user input. C<{key}> does not match a slash, but its value may still contain one that
+was percent-encoded, which matters as soon as it ends up in a file system path.
+
+=head2 Skills
+
+L<Agent Skills|https://agentskills.io> are directories with instructions for the model, which it only loads when they
+are needed. If you have already written some for your project, your server can hand them out together with the tools
+they are about.
+
+  $server->skill(path => '/home/sri/skills/code-review');
+
+The directory has to contain a C<SKILL.md> file, and is read once at startup, so restart the server after making
+changes. See L<MCP::Skill/"load"> for the details. Not every client supports this extension of the protocol yet.
 
 =head2 Non-blocking tools
 
@@ -421,15 +459,16 @@ calls it again with the answer.
 
 The second argument is state carried across the round trip, and the server remembers nothing. It is sealed with
 HMAC-SHA256, bound to the caller and to this very tool, and given a short lifetime, so a client cannot edit it on the
-way back. L<MCP::Server::Context/"request_state"> returns C<undef> for state that fails any of those checks, which
-your code should treat exactly like a first call and simply ask again.
+way back. L<MCP::Server::Context/"request_state"> returns C<undef> for the first call, and rejects state that fails any
+of those checks, in which case the client receives an error and has to start over.
 
 Note that the retry acts on C<< $state->{name} >> and not on C<< $args->{name} >>. Only the state is sealed; the
 arguments of the second call are as fresh and as untrusted as those of the first, so a client could ask about one
 release and then present that confirmation with another one named. Whatever the user actually agreed to has to come
 back out of the state.
 
-Only ask for capabilities the client declared in L<MCP::Server::Context/"client_capabilities">, and set
+Clients that did not declare the C<elicitation> capability receive an error instead of the question, so check
+L<MCP::Server::Context/"client_capabilities"> first if your tool can do without an answer. And set
 L<MCP::Server/"state_secret"> if the server runs in more than one process, see L</"Deployment">.
 
 =head2 Authentication and scopes
@@ -506,8 +545,10 @@ stream of their own. Clients open one with C<subscriptions/listen>, which has to
 
   # Somewhere else in the application
   $server->notify_list_changed('tools');
+  $server->notify_resource_updated('file:///perl/config');
 
-Every subscription only receives the notification types it asked for. This is the one part of the protocol that
+Every subscription only receives the notification types it asked for, and updates only for resources the caller is
+allowed to read. This is the one part of the protocol that
 keeps per-process state, so it is off by default and not compatible with pre-forking web servers. Progress and log
 notifications do not depend on it.
 

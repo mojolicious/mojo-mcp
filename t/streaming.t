@@ -32,7 +32,27 @@ $server->resource(
   }
 );
 
-any '/mcp' => $server->to_action({streaming => 1, heartbeat => 0});
+$server->resource(
+  uri    => 'file:///secret',
+  scopes => ['mcp:secret'],
+  code   => sub ($resource) {
+    return 'secret';
+  }
+);
+$server->resource_template(
+  uri_template => 'user://{name}',
+  code         => sub ($resource, $args) {
+    return $args->{name};
+  }
+);
+
+any '/mcp' => $server->to_action({
+  auth => sub ($c) {
+    return {scopes => [split / /, $c->req->headers->header('X-Scopes') // '']};
+  },
+  heartbeat => 0,
+  streaming => 1
+});
 
 my $t      = Test::Mojo->new;
 my $client = MCP::Client->new(ua => $t->ua, url => $t->ua->server->url->path('/mcp'));
@@ -47,6 +67,7 @@ subtest 'Discovery' => sub {
   my $caps = $client->discover->{capabilities};
   is $caps->{prompts}{listChanged},   true, 'prompts listChanged advertised';
   is $caps->{resources}{listChanged}, true, 'resources listChanged advertised';
+  is $caps->{resources}{subscribe},   true, 'resources subscribe advertised';
   is $caps->{tools}{listChanged},     true, 'tools listChanged advertised';
 };
 
@@ -81,6 +102,38 @@ subtest 'List changed' => sub {
   is $changed->{method}, 'notifications/prompts/list_changed', 'unsubscribed type never delivered';
   is $changed->{params}{_meta}{+META_SUBSCRIPTION_ID}, $id,    'subscription id';
   is scalar @messages,                                 2,      'no more messages';
+};
+
+subtest 'Resource updated' => sub {
+  my $listen = sub ($uris) {
+    my @messages;
+    $client->listen(
+      {resourceSubscriptions => $uris},
+      sub ($message) {
+        push @messages, $message;
+        if (@messages == 1) {
+          $server->notify_resource_updated($_) for qw(file:///other file:///secret user://sri file:///report);
+          $server->notify_list_changed('resources');
+        }
+        return ($message->{params}{uri} // '') ne 'file:///report';
+      }
+    );
+    return @messages;
+  };
+
+  my $uris = ['file:///report', 'file:///secret', 'file:///missing', 'user://sri', undef, {}];
+  my ($ack, @updates) = $listen->($uris);
+  is_deeply $ack->{params}{notifications}, {resourceSubscriptions => ['file:///report', 'user://sri']},
+    'only readable resources';
+  is_deeply [map { $_->{params}{uri} } @updates], ['user://sri', 'file:///report'], 'right updates';
+  is $updates[0]{method},                               'notifications/resources/updated', 'notification method';
+  is $updates[0]{params}{_meta}{+META_SUBSCRIPTION_ID}, $ack->{params}{_meta}{+META_SUBSCRIPTION_ID}, 'subscription id';
+
+  $client->headers({'X-Scopes' => 'mcp:secret'});
+  ($ack, @updates) = $listen->($uris);
+  is_deeply [map { $_->{params}{uri} } @updates], ['file:///secret', 'user://sri', 'file:///report'],
+    'scope has been granted';
+  $client->headers({});
 };
 
 subtest 'List changed (no subscriptions)' => sub {

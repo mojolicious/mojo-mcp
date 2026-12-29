@@ -4,6 +4,7 @@ use Test::More;
 
 use Mojolicious::Lite;
 use Test::Mojo;
+use MCP::Client;
 use MCP::Constants qw(HEADER_MISMATCH INVALID_PARAMS META_CLIENT_CAPABILITIES META_PROTOCOL_VERSION),
   qw(METHOD_NOT_FOUND PROTOCOL_VERSION UNSUPPORTED_PROTOCOL_VERSION);
 use MCP::Server;
@@ -15,11 +16,12 @@ $server->tool(
   input_schema => {
     type       => 'object',
     properties => {
-      query  => {type => 'string',           'x-mcp-header' => 'Query'},
-      limit  => {type => 'integer',          'x-mcp-header' => 'Limit'},
-      pretty => {type => 'boolean',          'x-mcp-header' => 'Pretty'},
-      notes  => {type => ['string', 'null'], 'x-mcp-header' => 'Notes'},
-      filter => {type => 'object',           properties     => {tag => {type => 'string', 'x-mcp-header' => 'Tag'}}}
+      exact  => {type => ['boolean', 'null'], 'x-mcp-header' => 'Exact'},
+      query  => {type => 'string',            'x-mcp-header' => 'Query'},
+      limit  => {type => 'integer',           'x-mcp-header' => 'Limit'},
+      pretty => {type => 'boolean',           'x-mcp-header' => 'Pretty'},
+      notes  => {type => ['string', 'null'],  'x-mcp-header' => 'Notes'},
+      filter => {type => 'object',            properties     => {tag => {type => 'string', 'x-mcp-header' => 'Tag'}}}
     }
   },
   code => sub ($tool, $args) {
@@ -34,6 +36,16 @@ $server->tool(
 );
 
 any '/mcp' => $server->to_action({origins => ['https://example.com']});
+
+my $invalid = MCP::Server->new;
+$invalid->tool(name => 'valid', code => sub ($tool, $args) {'valid'});
+$invalid->tool(
+  name         => 'invalid',
+  input_schema => {type => 'object', properties => {rate => {type => 'number', 'x-mcp-header' => 'Rate'}}},
+  code         => sub ($tool, $args) {'invalid'}
+);
+
+any '/invalid' => $invalid->to_action;
 
 my $t = Test::Mojo->new;
 
@@ -96,9 +108,19 @@ subtest 'Base64 sentinel' => sub {
     ->status_is(200)
     ->json_is('/error/code' => INVALID_PARAMS);
 
-  call('=?base64?x?=', {}, {'Mcp-Name' => '=?base64?x?='})
-    ->status_is(400)
-    ->json_is('/error/message' => 'Mcp-Name header does not match the request body');
+  # Literal value, invalid characters, and missing padding
+  for my $name ('=?base64?x?=', '=?base64?w5xu!!!aWNvZGU=?=', '=?base64?w5xuaWNvZGU?=') {
+    call("Ünicode", {}, {'Mcp-Name' => $name})
+      ->status_is(400)
+      ->json_is('/error/code'    => HEADER_MISMATCH)
+      ->json_is('/error/message' => 'Invalid Mcp-Name header');
+  }
+};
+
+subtest 'Whitespace' => sub {
+  call("Ünicode", {}, {'Mcp-Method' => " tools/call\t", 'Mcp-Name' => '  =?base64?w5xuaWNvZGU=?=  '})
+    ->status_is(200)
+    ->json_is('/result/content/0/text' => 'unicode');
 };
 
 subtest 'Parameter headers' => sub {
@@ -127,11 +149,47 @@ subtest 'Parameter headers' => sub {
     ->status_is(400)
     ->json_is('/error/message' => 'Unexpected Mcp-Param-Limit header');
 
+  call('search', {exact => \1}, {'Mcp-Param-Exact' => 'true'})
+    ->status_is(200)
+    ->json_is('/result/content/0/text' => 'searched');
+
   call('search', {notes => undef}, {})->status_is(200)->json_is('/result/content/0/text' => 'searched');
 
   call('search', {notes => undef}, {'Mcp-Param-Notes' => ''})
     ->status_is(400)
     ->json_is('/error/message' => 'Unexpected Mcp-Param-Notes header');
+};
+
+subtest 'Parameter headers (client)' => sub {
+  my $client = MCP::Client->new(ua => $t->ua, url => $t->ua->server->url->path('/mcp'));
+
+  my @sent;
+  my $cb   = $client->ua->on(start => sub ($ua, $tx) { push @sent, $tx->req->headers->to_hash });
+  my $args = {exact => \0, query => ' ♥ ', limit => 10, pretty => \1, notes => undef, filter => {tag => ' padded '}};
+  is $client->call_tool('search', $args)->{content}[0]{text}, 'searched', 'tool call result';
+  is_deeply [map { $_->{'Mcp-Method'} } @sent], ['tools/call', 'tools/list', 'tools/call'], 'schema has been fetched';
+
+  @sent = ();
+  is $client->call_tool('search', $args)->{content}[0]{text}, 'searched', 'tool call result';
+  is_deeply [map { $_->{'Mcp-Method'} } @sent], ['tools/call'], 'schema has been remembered';
+  is $sent[0]{'Mcp-Param-Exact'},  'false',                   'nullable boolean';
+  is $sent[0]{'Mcp-Param-Limit'},  '10',                      'integer';
+  is $sent[0]{'Mcp-Param-Notes'},  undef,                     'null is omitted';
+  is $sent[0]{'Mcp-Param-Pretty'}, 'true',                    'boolean';
+  is $sent[0]{'Mcp-Param-Query'},  '=?base64?IOKZpSA=?=',     'Unicode is encoded';
+  is $sent[0]{'Mcp-Param-Tag'},    '=?base64?IHBhZGRlZCA=?=', 'padding is encoded';
+
+  $client->ua->unsubscribe(start => $cb);
+};
+
+subtest 'Invalid annotations (client)' => sub {
+  my $client = MCP::Client->new(ua => $t->ua, url => $t->ua->server->url->path('/invalid'));
+
+  my @warnings;
+  local $SIG{__WARN__} = sub { push @warnings, shift };
+  is_deeply [map { $_->{name} } @{$client->list_tools->{tools}}], ['valid'], 'invalid tool is left out';
+  is scalar @warnings, 1, 'one warning';
+  like $warnings[0], qr/Ignoring tool "invalid" with invalid x-mcp-header annotations/, 'right warning';
 };
 
 subtest 'Request meta' => sub {

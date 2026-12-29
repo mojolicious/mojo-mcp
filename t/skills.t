@@ -1,0 +1,190 @@
+use Mojo::Base -strict, -signatures;
+
+use Test::More;
+
+use Mojolicious::Lite;
+use Test::Mojo;
+use Digest::SHA qw(sha256_hex);
+use MCP::Client;
+use MCP::Server;
+use MCP::Skill;
+use Mojo::File qw(curfile tempdir);
+use Mojo::JSON qw(false true);
+use Mojo::Util qw(b64_decode encode);
+
+my $dir = curfile->sibling('skills', 'code-review');
+
+my $server = MCP::Server->new;
+$server->skill(path => $dir, cache_ttl => 60_000);
+
+# Files that would not survive a checkout on every platform
+my $tmp   = tempdir;
+my $files = $tmp->child('files')->make_path;
+$files->child('SKILL.md')->spew("---\r\nname: files\r\ndescription: Special files\r\n---\r\nTest\r\n");
+$files->child('empty.txt')->spew('');
+$files->child('data.bin')->spew("\x00\xff\xfe");
+$files->child('100% a b.json')->spew('{}');
+$files->child('.hidden')->spew('hidden');
+$server->skill(path => $files, scopes => ['mcp:files'], meta => {'com.example/foo' => 'bar'});
+
+any '/mcp' => $server->to_action({
+  auth => sub ($c) {
+    return {scopes => [split / /, $c->req->headers->header('X-Scopes') // '']};
+  }
+});
+
+my $t      = Test::Mojo->new;
+my $client = MCP::Client->new(ua => $t->ua, url => $t->ua->server->url->path('/mcp'));
+
+sub verify ($entry) {
+  for my $resource (@{$entry->{resources}}) {
+    my $contents = $client->read_resource($resource->{uri})->{contents}[0];
+    my $bytes    = defined $contents->{blob} ? b64_decode($contents->{blob}) : encode('UTF-8', $contents->{text});
+    is length $bytes,                  $resource->{size},   "right size for $resource->{uri}";
+    is 'sha256:' . sha256_hex($bytes), $resource->{digest}, "right digest for $resource->{uri}";
+  }
+}
+
+subtest 'Capabilities' => sub {
+  my $capabilities = $client->discover->{capabilities};
+  is_deeply $capabilities->{extensions}, {'io.modelcontextprotocol/skills' => {}}, 'extension advertised';
+  is_deeply $capabilities->{resources},  {},                                       'resources advertised';
+};
+
+subtest 'List' => sub {
+  my $result = $client->list_skills;
+  is scalar @{$result->{skills}}, 1,          'scoped skill is hidden';
+  is $result->{resultType},       'complete', 'result type';
+  is $result->{cacheScope},       'private',  'cache scope';
+  is $result->{ttlMs},            60_000,     'cache ttl';
+
+  my $skill = $result->{skills}[0];
+  is $skill->{uri}, 'skill://code-review/SKILL.md', 'right URI';
+  is_deeply $skill->{frontmatter},
+    {
+    description => 'Review code: correctness ♥ tests',
+    license     => 'MIT',
+    metadata    => {version => '1.0'},
+    name        => 'code-review'
+    },
+    'right frontmatter';
+  is_deeply [map { $_->{uri} } @{$skill->{resources}}],
+    ['skill://code-review/SKILL.md', 'skill://code-review/references/checklist.md'], 'right files';
+  is $skill->{_meta}, undef, 'no metadata';
+  verify($skill);
+
+  is_deeply $client->list_resources->{resources}, [], 'files are not listed as resources';
+};
+
+subtest 'Get' => sub {
+  my $result = $client->get_skill('skill://code-review/SKILL.md');
+  is_deeply $result->{skill}, $client->list_skills->{skills}[0], 'same description';
+  is $result->{cacheScope}, 'public', 'cache scope';
+  is $result->{ttlMs},      60_000,   'cache ttl';
+
+  eval { $client->get_skill('skill://code-review/references/checklist.md') };
+  like $@, qr/Error -32602: Skill 'skill:\/\/code-review\/references\/checklist.md' not found/, 'right error';
+};
+
+subtest 'Read' => sub {
+  my $contents = $client->read_resource('skill://code-review/SKILL.md')->{contents}[0];
+  is $contents->{mimeType}, 'text/markdown', 'right MIME type';
+  like $contents->{text}, qr/^---\r?\nname: code-review\r?\n.*# Code review/s, 'right content';
+
+  for my $path (qw(missing.md ../code-review/SKILL.md %2e%2e/../../skills.t references)) {
+    eval { $client->read_resource("skill://code-review/$path") };
+    like $@, qr/Error -32602: Resource '.+' not found/, "right error for $path";
+  }
+};
+
+subtest 'Scopes and special files' => sub {
+  eval { $client->get_skill('skill://files/SKILL.md') };
+  like $@, qr/Error -32003: Insufficient scope/, 'right error';
+  eval { $client->read_resource('skill://files/SKILL.md') };
+  like $@, qr/Error -32003: Insufficient scope/, 'right error';
+
+  $client->headers({'X-Scopes' => 'mcp:files'});
+  is scalar @{$client->list_skills->{skills}}, 2, 'both skills are listed';
+  my $result = $client->get_skill('skill://files/SKILL.md');
+  is $result->{cacheScope}, 'private', 'cache scope';
+  is_deeply $result->{skill}{_meta},       {'com.example/foo' => 'bar'},                      'metadata';
+  is_deeply $result->{skill}{frontmatter}, {name => 'files', description => 'Special files'}, 'right frontmatter';
+  is_deeply [map { $_->{uri} } @{$result->{skill}{resources}}],
+    ['skill://files/100%25%20a%20b.json', 'skill://files/SKILL.md', 'skill://files/data.bin',
+    'skill://files/empty.txt'], 'right files';
+  verify($result->{skill});
+
+  is $client->read_resource('skill://files/data.bin')->{contents}[0]{mimeType}, 'application/octet-stream',
+    'right MIME type';
+  is_deeply $server->oauth_metadata->{scopes_supported}, ['mcp:files'], 'scopes supported';
+};
+
+subtest 'Snapshot' => sub {
+  my $before = $client->get_skill('skill://files/SKILL.md')->{skill};
+  $files->child('empty.txt')->spew('changed');
+  is_deeply $client->get_skill('skill://files/SKILL.md')->{skill}, $before, 'nothing has changed';
+  verify($before);
+
+  $server->skills->[1]->load;
+  my $after = $client->get_skill('skill://files/SKILL.md')->{skill};
+  is $after->{resources}[3]{size}, 7, 'new size';
+  verify($after);
+};
+
+subtest 'Per-caller skills' => sub {
+  my $cb = $server->on(skills => sub ($server, $skills, $context) { @$skills = () });
+  is_deeply $client->list_skills->{skills}, [], 'no skills';
+  eval { $client->read_resource('skill://files/SKILL.md') };
+  like $@, qr/Error -32602: Resource 'skill:\/\/files\/SKILL.md' not found/, 'right error';
+  $server->unsubscribe(skills => $cb);
+};
+
+subtest 'Invalid skills' => sub {
+  my $error = sub ($name, $content = undef) {
+    my $dir = $tmp->child('invalid', $name)->remove_tree->make_path;
+    $dir->child('SKILL.md')->spew($content, 'UTF-8') if defined $content;
+    return eval { MCP::Skill->new(path => $dir)->load; 1 } ? '' : $@;
+  };
+
+  like $error->('foo'), qr/has no SKILL\.md file/, 'no file';
+  like $error->('foo', "Test\n"),                                   qr/Missing frontmatter/, 'no frontmatter';
+  like $error->('foo', "---\nname: foo\n---\n"),                    qr/has no description/,  'no description';
+  like $error->('foo', "---\ndescription: foo\n---\n"),             qr/has no name/,         'no name';
+  like $error->('foo', "---\nname: Foo\ndescription: foo\n---\n"),  qr/has an invalid name/, 'invalid name';
+  like $error->('foo', "---\nname: bar\ndescription: foo\n---\n"),  qr/is not named like its directory/, 'wrong name';
+  like $error->('foo', "---\nname: foo\ndescription: a: b\n---\n"), qr/Invalid frontmatter/,             'invalid YAML';
+
+  my $large = $tmp->child('large')->make_path;
+  $large->child("$_.txt")->spew('') for 1 .. 513;
+  eval { MCP::Skill->new(path => $large)->load };
+  like $@, qr/has more than 512 files/, 'too many files';
+};
+
+subtest 'Frontmatter' => sub {
+  my $value = sub ($yaml) {
+    my $dir = $tmp->child('yaml')->remove_tree->make_path;
+    $dir->child('SKILL.md')->spew("---\nname: yaml\ndescription: Test\n$yaml\n---\n", 'UTF-8');
+    return eval { MCP::Skill->new(path => $dir)->load->frontmatter->{value} } // $@;
+  };
+
+  is $value->('value: true story'),          'true story', 'plain';
+  is $value->('value: 1.2.3'),               '1.2.3',      'version';
+  is $value->('value: "1.0" # comment'),     '1.0',        'quoted number';
+  is $value->("value: >-\n  true\n  [a] b"), 'true [a] b', 'folded';
+  is $value->("value: |\n  a\n    b"),       "a\n  b\n",   'literal';
+  is_deeply $value->('value: true'),            true,  'true';
+  is_deeply $value->('value: false # comment'), false, 'false';
+  is $value->('value: "true"'),     'true', 'quoted boolean';
+  is ref $value->('value: "true"'), '',     'quoted boolean is a string';
+  is_deeply $value->("value:\n  - a\n  - b"), ['a', 'b'], 'list';
+
+  for my $yaml ('1.0', 'True', 'Yes', 'null', '2024-01-01', '12:30', '0x1f', '[a, b]', '{a: b}', '*a', '"\u00e9"') {
+    like $value->("value: $yaml"), qr/Unsupported value in the frontmatter/, "$yaml is ambiguous";
+  }
+  like $value->("value:\n  a: true"),         qr/Unsupported value in the frontmatter/, 'nested boolean is ambiguous';
+  like $value->("value: >\n  a\n\n  b"),      qr/Unsupported block text/,               'folded with blank line';
+  like $value->("value: >\n  a\n    b\n  c"), qr/Unsupported block text/,               'folded with indentation';
+  like $value->("value: |\n  a\n\n  b"),      qr/Unsupported block text/,               'literal with blank line';
+};
+
+done_testing;

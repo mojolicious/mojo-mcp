@@ -39,7 +39,7 @@ sub handle_requests ($self) {
 
 sub notify_all ($self, $method, $params = {}) {
   for my $subscription (values %{$self->subscriptions}) {
-    next unless $subscription->wants($method);
+    next unless $subscription->wants($method, $params);
     _print_response($subscription->notification($method, $params));
   }
   return 1;

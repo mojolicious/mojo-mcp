@@ -4,6 +4,7 @@ use Mojo::Base 'Mojo::EventEmitter', -signatures;
 use Carp             qw(croak);
 use Crypt::Mac::HMAC qw(hmac);
 use Crypt::Misc      qw(slow_eq);
+use Mojo::Exception  qw(raise);
 use Mojo::JSON       qw(decode_json encode_json);
 use Mojo::Util       qw(b64_decode b64_encode);
 
@@ -59,7 +60,11 @@ sub notify_progress ($self, $progress, $total = undef, $message = undef) {
   return $self->notify('notifications/progress', $params);
 }
 
-sub request_state ($self) { return $self->{request_state} //= $self->_unseal }
+sub request_state ($self) {
+  return undef unless defined $self->raw_request_state;
+  $self->{request_state} //= $self->_unseal;
+  return $self->{request_state} // raise 'MCP::Exception::RequestState', 'Invalid or expired request state';
+}
 
 sub seal_state ($self, $state) {
   croak 'No state secret' unless my $secret = $self->state_secret;
@@ -77,7 +82,7 @@ sub _unseal ($self) {
   return undef unless my $secret = $self->state_secret;
   return undef unless ($self->raw_request_state // '') =~ /^([^.]+)\.([^.]+)$/;
   my ($payload, $mac) = ($1, $2);
-  return undef unless slow_eq(b64_decode($mac), hmac('SHA256', $secret, $payload));
+  return undef unless slow_eq($mac, b64_encode(hmac('SHA256', $secret, $payload), ''));
   return undef unless my $data = eval { decode_json(b64_decode($payload)) };
   return undef unless ($data->{expires}   // 0) > time;
   return undef unless ($data->{binding}   // '') eq ($self->state_binding // '');
@@ -335,9 +340,9 @@ Returns true on success, or C<undef> if no progress token was provided by the cl
   my $state = $context->request_state;
 
 Verify and decode the request state the client sent back, returning the data structure that was passed to
-L<MCP::Primitive/"input_required">. Returns C<undef> if there was no state, or if it was tampered with, has expired,
-was sealed for a different primitive, or belongs to a different L</"principal">, so a primitive that cannot tell
-those cases apart simply asks for input again.
+L<MCP::Primitive/"input_required">, or C<undef> if there was no state. Throws an exception if the state was tampered
+with, has expired, was sealed for a different primitive, or belongs to a different L</"principal">. The server answers
+that with an C<INVALID_PARAMS> error, so there is no need to handle it yourself.
 
 Replay within L</"state_timeout"> is not prevented; servers that need one-shot semantics have to enforce that
 themselves, for example by embedding a nonce and remembering it.

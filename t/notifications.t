@@ -103,7 +103,8 @@ subtest 'Logging (no level)' => sub {
 };
 
 subtest 'Subscriptions without streaming' => sub {
-  is $server->notify_list_changed('tools'), undef, 'no broadcast without streaming';
+  is $server->notify_list_changed('tools'),           undef, 'no broadcast without streaming';
+  is $server->notify_resource_updated('file:///foo'), undef, 'no update without streaming';
 
   my $request  = $client->build_request('subscriptions/listen', {notifications => {toolsListChanged => 1}});
   my $response = $client->send_request($request);

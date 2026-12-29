@@ -4,11 +4,13 @@ use Mojo::Base 'MCP::Primitive', -signatures;
 use Mojo::Util   qw(b64_encode);
 use Scalar::Util qw(blessed);
 
+has annotations => sub { {} };
 has code        => sub { die 'Resource code not implemented' };
 has description => 'Generic MCP resource';
 has mime_type   => 'text/plain';
 has name        => 'resource';
-has uri         => 'file://unknown';
+has 'size';
+has uri => 'file://unknown';
 
 sub binary_resource ($self, $data) {
   my $result = {contents => [{uri => $self->uri, mimeType => $self->mime_type, blob => b64_encode($data, '')}]};
@@ -28,6 +30,7 @@ sub text_resource ($self, $text) {
 }
 
 sub _type_check ($self, $result) {
+  return undef unless defined $result;
   return $result if ref $result eq 'HASH' && (exists $result->{contents} || exists $result->{resultType});
   return $self->text_resource($result);
 }
@@ -54,12 +57,20 @@ L<MCP::Resource> is a container for resources.
 
 L<MCP::Resource> implements the following attributes.
 
+=head2 annotations
+
+  my $annotations = $resource->annotations;
+  $resource       = $resource->annotations({audience => ['user'], priority => 0.8});
+
+Optional annotations for the resource, telling clients who it is for, how important it is, and when it was last
+modified.
+
 =head2 code
 
   my $code  = $resource->code;
   $resource = $resource->code(sub { ... });
 
-Resource code.
+Resource code. Returning C<undef> tells the client that the resource was not found.
 
 =head2 description
 
@@ -82,6 +93,13 @@ MIME type of the resource.
 
 Name of the resource.
 
+=head2 size
+
+  my $size  = $resource->size;
+  $resource = $resource->size(1024);
+
+Size of the resource in bytes, if known.
+
 =head2 uri
 
   my $uri  = $resource->uri;
@@ -103,7 +121,8 @@ Returns a binary resource in the expected format.
 
   my $result = $resource->call($context);
 
-Calls the resource with context, returning a result. The result can be a promise or a direct value.
+Calls the resource with context, returning a result, or C<undef> if the resource was not found. The result can be a
+promise or a direct value.
 
 =head2 text_resource
 

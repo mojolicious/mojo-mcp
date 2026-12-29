@@ -9,7 +9,7 @@ use MCP::Server::Legacy qw(legacy_request);
 use MCP::Server::Subscription;
 use Mojo::IOLoop;
 use Mojo::JSON   qw(to_json);
-use Mojo::Util   qw(b64_decode decode dumper);
+use Mojo::Util   qw(b64_decode b64_encode decode dumper);
 use Scalar::Util qw(blessed looks_like_number weaken);
 
 use constant DEBUG => $ENV{MCP_DEBUG} || 0;
@@ -43,7 +43,7 @@ sub notifications ($self) { $self->streaming ? 1 : 0 }
 sub notify_all ($self, $method, $params = {}) {
   return undef unless $self->streaming;
   for my $subscription (values %{$self->subscriptions}) {
-    next unless $subscription->wants($method);
+    next unless $subscription->wants($method, $params);
     _write($subscription->stream, $subscription->notification($method, $params));
   }
   return 1;
@@ -67,21 +67,20 @@ sub _challenge_header ($self, %extra) {
 }
 
 sub _check_headers ($self, $c, $data) {
-  my $headers = $c->req->headers;
-  my $params  = $data->{params} // {};
+  my $params = $data->{params} // {};
 
-  my $version = $headers->header('MCP-Protocol-Version');
+  my $version = _header($c, 'MCP-Protocol-Version');
   return 'Missing MCP-Protocol-Version header' unless defined $version;
   my $expected = ($params->{_meta} // {})->{+META_PROTOCOL_VERSION};
   return 'MCP-Protocol-Version header does not match the request body' if defined $expected && $expected ne $version;
 
   my $method = $data->{method} // '';
-  my $sent   = $headers->header('Mcp-Method');
+  my $sent   = _header($c, 'Mcp-Method');
   return 'Missing Mcp-Method header'                         unless defined $sent;
   return 'Mcp-Method header does not match the request body' unless $sent eq $method;
 
   if (my $key = NAMES->{$method}) {
-    my $name = $headers->header('Mcp-Name');
+    my $name = _header($c, 'Mcp-Name');
     return 'Missing Mcp-Name header'                         unless defined $name;
     return 'Invalid Mcp-Name header'                         unless defined($name = _decode_header($name));
     return 'Mcp-Name header does not match the request body' unless $name eq ($params->{$key} // '');
@@ -99,13 +98,12 @@ sub _check_origin ($self, $c) {
 
 sub _check_params ($self, $c, $params) {
   return undef unless my $tool = first { $_->name eq ($params->{name} // '') } @{$self->server->tools};
-  my $args    = $params->{arguments} // {};
-  my $headers = $c->req->headers;
+  my $args = $params->{arguments} // {};
 
   for my $param (@{$tool->header_params}) {
     my $name   = "Mcp-Param-$param->{name}";
     my $value  = _arg_value($args, $param->{path});
-    my $header = $headers->header($name);
+    my $header = _header($c, $name);
 
     if (!defined $value) {
       return "Unexpected $name header" if defined $header;
@@ -120,8 +118,11 @@ sub _check_params ($self, $c, $params) {
 }
 
 sub _decode_header ($value) {
-  return decode('UTF-8', b64_decode($1)) if $value =~ /^=\?base64\?(.*)\?=$/s;
-  return $value =~ /^[\t\x20-\x7e]*\z/ ? $value : undef;
+  return $value =~ /^[\t\x20-\x7e]*\z/ ? $value : undef unless $value =~ /^=\?base64\?(.*)\?=\z/s;
+
+  # The decoder ignores invalid characters and missing padding
+  my $bytes = b64_decode(my $encoded = $1);
+  return b64_encode($bytes, '') eq $encoded ? decode('UTF-8', $bytes) : undef;
 }
 
 sub _finish ($c, $context, $response) {
@@ -142,7 +143,7 @@ sub _handle_post ($self, $c) {
   return $c->render(json => {error => 'Invalid JSON'}, status => 400) unless ref $data eq 'HASH';
 
   # Legacy
-  my $legacy = legacy_request($c->req->headers->header('MCP-Protocol-Version'), $data);
+  my $legacy = legacy_request(_header($c, 'MCP-Protocol-Version'), $data);
 
   if (!$legacy && defined(my $id = $data->{id})) {
     if (my $message = $self->_check_headers($c, $data)) {
@@ -204,6 +205,13 @@ sub _handle_subscription ($self, $c, $subscription) {
       delete $self_weak->subscriptions->{$id} if $self_weak;
     }
   );
+}
+
+sub _header ($c, $name) {
+
+  # Trailing whitespace is not part of the value, leading whitespace has already been removed by the parser
+  my $value = $c->req->headers->header($name);
+  return defined $value ? $value =~ s/[ \t]+\z//r : undef;
 }
 
 sub _match_value ($type, $header, $value) {

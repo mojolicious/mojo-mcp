@@ -12,7 +12,9 @@ Please be aware that this module is still in development and will be changing ra
 specification is getting regular updates which we will implement. Breaking changes are very likely. The protocol
 revision currently implemented is `2026-07-28`.
 
-  * Tool calling, prompts and resources
+  * Tool calling, prompts, resources and resource templates
+  * Argument completion for prompts and resource templates
+  * Agent Skills, served with the Skills extension
   * Streamable HTTP and Stdio transports
   * Stateless protocol, with no handshake and no session to keep alive
   * Routing header validation, so gateways and servers can never disagree about what was called
@@ -21,15 +23,15 @@ revision currently implemented is `2026-07-28`.
   * Cancellation as a first-class signal, so long-running tools can stop early
   * Multi-round tool requests with integrity-protected request state
   * Cache hints for discovery, list and read results
-  * Notifications for list changes (tools, prompts, resources)
-  * OAuth scopes for tools, prompts and resources
+  * Notifications for list changes (tools, prompts, resources) and resource updates
+  * OAuth scopes for tools, prompts, resources and skills
   * Scalable with pre-forking web server and async tools using promises
   * HTTP client for testing
   * Can be embedded in Mojolicious web apps
 
-Not supported yet: pagination, resource templates, completion, tasks, MCP Apps, and resource subscriptions. The
-roots, sampling and logging client features are deprecated in this revision and are not implemented. New OAuth
-clients should use client ID metadata documents, since dynamic client registration is deprecated as well.
+Not supported yet: pagination, tasks, and MCP Apps. The roots, sampling and logging client features are deprecated in
+this revision and are not implemented. New OAuth clients should use client ID metadata documents, since dynamic client
+registration is deprecated as well.
 
 ## Installation
 

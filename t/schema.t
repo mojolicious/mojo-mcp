@@ -57,6 +57,27 @@ subtest 'Composition depth' => sub {
   is $tool->validate_input({}), 1, 'schema nested too deeply';
 };
 
+subtest 'Header annotations' => sub {
+  my $string  = {type => 'string', 'x-mcp-header' => 'Foo'};
+  my $invalid = sub ($properties, %schema) {
+    MCP::Tool->new(input_schema => {type => 'object', properties => $properties, %schema})->validate_header_params;
+  };
+
+  is $invalid->({}), 0, 'no annotations';
+  is $invalid->({a              => $string, b => {type => 'integer', 'x-mcp-header' => 'Bar'}}), 0, 'different names';
+  is $invalid->({a              => {type => ['boolean', 'null'], 'x-mcp-header' => 'Foo'}}),     0, 'nullable type';
+  is $invalid->({a              => {type => 'object', properties => {b => $string}}}),           0, 'nested property';
+  is $invalid->({'x-mcp-header' => {type => 'string'}}), 0, 'property with the same name';
+
+  is $invalid->({a => $string, b => {type => 'string', 'x-mcp-header' => 'foo'}}), 1, 'same name in different case';
+  is $invalid->({a => {type => 'string', 'x-mcp-header' => ''}}),     1, 'empty name';
+  is $invalid->({a => {type => 'string', 'x-mcp-header' => "a\nb"}}), 1, 'invalid name';
+  is $invalid->({a => {type => 'number', 'x-mcp-header' => 'Foo'}}),  1, 'number is not allowed';
+  is $invalid->({a => {type => ['string', 'number'], 'x-mcp-header' => 'Foo'}}), 1, 'more than one type';
+  is $invalid->({a => {type => 'array', items => $string}}), 1, 'array item';
+  is $invalid->({}, anyOf => [{properties => {a => $string}}]), 1, 'composition keyword';
+};
+
 subtest 'Output validation' => sub {
   my $tool = MCP::Tool->new(
     output_schema => {type => 'object', properties => {count => {type => 'integer'}}, required => ['count']});
@@ -72,6 +93,10 @@ subtest 'Output validation' => sub {
   is $invalid->{isError},           true,                                                  'is an error';
   is $invalid->{structuredContent}, undef,                                                 'no structured content';
   is $invalid->{content}[0]{text},  'Structured content does not match the output schema', 'error message';
+
+  my $error = $tool->structured_result({reason => 'whatever'}, 1);
+  is $error->{isError}, true, 'is an error';
+  is_deeply $error->{structuredContent}, {reason => 'whatever'}, 'output schema does not apply to errors';
 
   my $schemaless = MCP::Tool->new;
   is $schemaless->validate_output({whatever => 1}), 0, 'no output schema';

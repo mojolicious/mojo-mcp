@@ -21,15 +21,15 @@ subtest 'Discovery' => sub {
   is $res->{id},      1,     'request id';
   is_deeply $res->{result}{supportedVersions}, [PROTOCOL_VERSION], 'supported versions';
   is_deeply $res->{result}{capabilities}{extensions}, {}, 'no extensions';
-  is $res->{result}{capabilities}{tools}{listChanged},  true,         'tools listChanged';
-  is $res->{result}{capabilities}{prompts},             undef,        'no prompts capability';
-  is $res->{result}{capabilities}{resources},           undef,        'no resources capability';
-  is $res->{result}{instructions},                      undef,        'no instructions';
-  is $res->{result}{resultType},                        'complete',   'result type';
-  is $res->{result}{cacheScope},                        'public',     'cache scope';
-  is $res->{result}{ttlMs},                             0,            'cache ttl';
-  is $res->{result}{_meta}{+META_SERVER_INFO}{name},    'PerlServer', 'server name';
-  is $res->{result}{_meta}{+META_SERVER_INFO}{version}, '1.0.0',      'server version';
+  is $res->{result}{capabilities}{tools}{listChanged},   true,         'tools listChanged';
+  is $res->{result}{capabilities}{prompts},              undef,        'no prompts capability';
+  is $res->{result}{capabilities}{resources}{subscribe}, true,         'resources subscribe';
+  is $res->{result}{instructions},                       undef,        'no instructions';
+  is $res->{result}{resultType},                         'complete',   'result type';
+  is $res->{result}{cacheScope},                         'public',     'cache scope';
+  is $res->{result}{ttlMs},                              0,            'cache ttl';
+  is $res->{result}{_meta}{+META_SERVER_INFO}{name},     'PerlServer', 'server name';
+  is $res->{result}{_meta}{+META_SERVER_INFO}{version},  '1.0.0',      'server version';
 };
 
 subtest 'Unsupported protocol version' => sub {
@@ -191,6 +191,18 @@ subtest 'Tool call (exception)' => sub {
   $res = $test->request('tools/call', {name => 'echo', arguments => {msg => 'hi'}});
   is $res->{id}, 19, 'request id';
   is_deeply $res->{result}{content}, [{text => 'Echo: hi', type => 'text'}], 'server survived';
+};
+
+subtest 'Subscription (resource updated)' => sub {
+  $test->send_request('subscriptions/listen', {notifications => {resourceSubscriptions => ['file:///report']}});
+  is_deeply $test->read_line->{params}{notifications}, {resourceSubscriptions => ['file:///report']}, 'honoured filter';
+
+  $test->send_request('tools/call', {name => 'reload', arguments => {}});
+  my $notif = $test->read_line;
+  is $notif->{method},                               'notifications/resources/updated', 'notification method';
+  is $notif->{params}{uri},                          'file:///report',                  'resource URI';
+  is $notif->{params}{_meta}{+META_SUBSCRIPTION_ID}, 20,                                'subscription id';
+  is $test->read_line->{id},                         21,                                'request id';
 };
 
 ok $test->stop, 'process stopped';

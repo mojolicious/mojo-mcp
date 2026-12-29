@@ -38,6 +38,7 @@ $server->tool(
   description => 'Broadcast a tools list_changed notification',
   code        => sub ($tool, $args) {
     $server->notify_list_changed('tools');
+    $server->notify_resource_updated('file:///report');
     return 'reloaded';
   }
 );
@@ -64,6 +65,13 @@ $server->tool(
   description => 'Throw an exception',
   code        => sub ($tool, $args) {
     die "kaboom\n";
+  }
+);
+
+$server->resource(
+  uri  => 'file:///report',
+  code => sub ($resource) {
+    return 'report';
   }
 );
 

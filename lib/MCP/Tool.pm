@@ -3,6 +3,7 @@ use Mojo::Base 'MCP::Primitive', -signatures;
 
 use Carp qw(croak);
 use JSON::Schema::Tiny;
+use List::Util   qw(sum0);
 use Mojo::JSON   qw(false to_json true);
 use Mojo::Util   qw(b64_encode);
 use Scalar::Util qw(blessed);
@@ -64,7 +65,8 @@ sub resource_link_result ($self, $uri, $options = {}, $is_error = 0) {
 }
 
 sub structured_result ($self, $data, $is_error = 0) {
-  return $self->text_result('Structured content does not match the output schema', 1) if $self->validate_output($data);
+  return $self->text_result('Structured content does not match the output schema', 1)
+    if !$is_error && $self->validate_output($data);
   my $result = $self->text_result(to_json($data), $is_error);
   $result->{structuredContent} = $data;
   return $result;
@@ -72,6 +74,20 @@ sub structured_result ($self, $data, $is_error = 0) {
 
 sub text_result ($self, $text, $is_error = 0) {
   return {content => [{type => 'text', text => "$text"}], isError => $is_error ? true : false};
+}
+
+sub validate_header_params ($self) {
+  my $params = $self->header_params;
+  return 1 if @$params != _count_headers($self->input_schema);
+
+  my %seen;
+  for my $param (@$params) {
+    return 1 unless $param->{name} =~ /^[!#\$%&'*+\-.^_`|~0-9A-Za-z]+\z/;
+    return 1 unless $param->{type} =~ /^(?:boolean|integer|string)\z/;
+    return 1 if $seen{lc $param->{name}}++;
+  }
+
+  return 0;
 }
 
 sub validate_input ($self, $args) {
@@ -86,6 +102,15 @@ sub validate_output ($self, $data) {
   return $validator->evaluate($data, $schema) ? 0 : 1;
 }
 
+sub _count_headers ($schema) {
+  return sum0 map { _count_headers($_) } @$schema if ref $schema eq 'ARRAY';
+  return 0 unless ref $schema eq 'HASH';
+
+  # A reference is the schema of a property that happens to have the same name
+  my $header = $schema->{'x-mcp-header'};
+  return (defined $header && !ref $header ? 1 : 0) + sum0 map { _count_headers($_) } values %$schema;
+}
+
 sub _header_params ($schema, $path = []) {
   return [] unless ref $schema eq 'HASH' && ref(my $properties = $schema->{properties}) eq 'HASH';
 
@@ -93,12 +118,17 @@ sub _header_params ($schema, $path = []) {
   for my $key (sort keys %$properties) {
     next unless ref(my $property = $properties->{$key}) eq 'HASH';
     my @next = (@$path, $key);
-    push @params, {name => $property->{'x-mcp-header'}, path => \@next, type => $property->{type} // ''}
+    push @params, {name => $property->{'x-mcp-header'}, path => \@next, type => _header_type($property->{type})}
       if defined $property->{'x-mcp-header'};
     push @params, @{_header_params($property, \@next)};
   }
 
   return \@params;
+}
+
+sub _header_type ($type) {
+  my @types = grep { $_ ne 'null' } ref $type eq 'ARRAY' ? @$type : $type // ();
+  return @types == 1 ? $types[0] : '';
 }
 
 sub _type_check ($self, $result) {
@@ -227,7 +257,7 @@ Calls the tool with the given arguments and context, returning a result. The res
   my $params = $tool->header_params;
 
 All properties of L</"input_schema"> annotated with C<x-mcp-header>, as an array reference of hash references with
-C<name>, C<path> and C<type> keys. Only properties reachable from the schema root through a chain of C<properties>
+C<name>, C<path> and C<type> keys, where C<null> is left out of nullable types. Only properties reachable from the schema root through a chain of C<properties>
 keys are considered, since the protocol forbids C<x-mcp-header> anywhere else. The result is cached after the first
 call.
 
@@ -296,13 +326,21 @@ Name of the resource.
   my $result = $tool->structured_result({foo => 'bar'}, $is_error);
 
 Returns a structured result in the format of L</"output_schema">, optionally marking it as an error. Data that does
-not match L</"output_schema"> is turned into an error result instead.
+not match L</"output_schema"> is turned into an error result instead, unless it is already marked as an error.
 
 =head2 text_result
 
   my $result = $tool->text_result('Some text', $is_error);
 
 Returns a text result in the expected format, optionally marking it as an error.
+
+=head2 validate_header_params
+
+  my $bool = $tool->validate_header_params;
+
+Validates the C<x-mcp-header> annotations in L</"input_schema">. Returns true if validation failed. Names have to be
+unique and valid in HTTP headers, and only properties of type C<boolean>, C<integer>, or C<string> that are listed in
+L</"header_params"> may be annotated.
 
 =head2 validate_input
 

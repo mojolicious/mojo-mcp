@@ -6,27 +6,32 @@ use List::Util  qw(first min);
 use Mojo::JSON  qw(false true);
 use Mojo::Log;
 use MCP::Constants qw(INSUFFICIENT_SCOPE INTERNAL_ERROR INVALID_PARAMS INVALID_REQUEST META_CLIENT_CAPABILITIES),
-  qw(META_CLIENT_INFO META_LOG_LEVEL META_PROTOCOL_VERSION META_SERVER_INFO METHOD_NOT_FOUND PARSE_ERROR),
-  qw(SUPPORTED_VERSIONS UNSUPPORTED_PROTOCOL_VERSION);
+  qw(META_CLIENT_INFO META_LOG_LEVEL META_PROTOCOL_VERSION META_SERVER_INFO METHOD_NOT_FOUND),
+  qw(MISSING_CLIENT_CAPABILITY PARSE_ERROR SUPPORTED_VERSIONS UNSUPPORTED_PROTOCOL_VERSION);
 use MCP::Prompt;
 use MCP::Resource;
+use MCP::ResourceTemplate;
 use MCP::Server::Legacy qw(legacy_context legacy_result);
 use MCP::Server::Subscription;
 use MCP::Server::Transport::HTTP;
 use MCP::Server::Transport::Stdio;
+use MCP::Skill;
 use MCP::Tool;
 use Scalar::Util qw(blessed);
 
 has cache_scope => 'public';
 has cache_ttl   => 0;
+has extensions  => sub { {} };
 has 'instructions';
-has log           => sub { Mojo::Log->new };
-has name          => 'PerlServer';
-has prompts       => sub { [] };
-has resources     => sub { [] };
-has state_secret  => sub { random_bytes(32) };
-has state_timeout => 300;
-has tools         => sub { [] };
+has log                => sub { Mojo::Log->new };
+has name               => 'PerlServer';
+has prompts            => sub { [] };
+has resource_templates => sub { [] };
+has resources          => sub { [] };
+has skills             => sub { [] };
+has state_secret       => sub { random_bytes(32) };
+has state_timeout      => 300;
+has tools              => sub { [] };
 has 'transport';
 has version => '1.0.0';
 
@@ -51,9 +56,15 @@ sub notify_list_changed ($self, $kind) {
   return $transport->notify_all("notifications/$kind/list_changed");
 }
 
+sub notify_resource_updated ($self, $uri) {
+  return undef unless my $transport = $self->transport;
+  return $transport->notify_all('notifications/resources/updated', {uri => $uri});
+}
+
 sub oauth_metadata ($self, %args) {
   my %scopes;
-  for my $primitive (@{$self->tools}, @{$self->prompts}, @{$self->resources}) {
+  for my $primitive (map {@$_} $self->tools, $self->prompts, $self->resources, $self->resource_templates, $self->skills)
+  {
     $scopes{$_} = 1 for @{$primitive->scopes};
   }
   my $metadata = {%args};
@@ -73,6 +84,18 @@ sub resource ($self, %args) {
   return $resource;
 }
 
+sub resource_template ($self, %args) {
+  my $template = MCP::ResourceTemplate->new(%args);
+  push @{$self->resource_templates}, $template;
+  return $template;
+}
+
+sub skill ($self, %args) {
+  my $skill = MCP::Skill->new(%args)->load;
+  push @{$self->skills}, $skill;
+  return $skill;
+}
+
 sub to_action ($self, $options = {}) {
   $self->transport(my $http = MCP::Server::Transport::HTTP->new(server => $self, %$options));
   return sub ($c) { $http->handle_request($c) };
@@ -89,14 +112,39 @@ sub tool ($self, %args) {
   return $tool;
 }
 
+sub _handle_complete ($self, $params, $id, $context) {
+  my ($ref, $argument, $extra) = map { ref $_ eq 'HASH' ? $_ : {} } @$params{qw(ref argument context)};
+  my ($name, $value) = @$argument{qw(name value)};
+  return _jsonrpc_error(INVALID_PARAMS, 'Invalid completion argument', $id)
+    if grep { !defined $_ || ref $_ } $name, $value;
+
+  my $type = $ref->{type} // '';
+  my $primitive;
+  if ($type eq 'ref/prompt') {
+    $primitive = first { $_->name eq ($ref->{name} // '') } @{$self->_prompts($context)};
+  }
+  elsif ($type eq 'ref/resource') {
+    $primitive = first { $_->uri_template eq ($ref->{uri} // '') } @{$self->_resource_templates($context)};
+  }
+  return _jsonrpc_error(INVALID_PARAMS, 'Completion reference not found', $id) unless $primitive;
+  if (my $err = $self->_check_scope($primitive, $context, $id)) { return $err }
+
+  my $args = ref $extra->{arguments} eq 'HASH' ? $extra->{arguments} : {};
+  return $self->_respond($primitive->complete($name, $value, $args, $context), $id, $context);
+}
+
 sub _handle_discover ($self) {
   my $transport = $self->transport;
-  my $caps      = $transport && $transport->notifications ? {listChanged => true} : {};
+  my $notify    = $transport && $transport->notifications;
+  my $caps      = $notify ? {listChanged => true} : {};
 
-  my $capabilities = {extensions => {}};
-  $capabilities->{prompts}   = $caps if @{$self->prompts};
-  $capabilities->{resources} = $caps if @{$self->resources};
-  $capabilities->{tools}     = $caps if @{$self->tools};
+  my $skills       = @{$self->skills};
+  my $capabilities = {extensions => {%{$self->extensions}, $skills ? ('io.modelcontextprotocol/skills' => {}) : ()}};
+  $capabilities->{completions} = {} if grep { keys %{$_->completions} } @{$self->prompts}, @{$self->resource_templates};
+  $capabilities->{prompts}     = $caps if @{$self->prompts};
+  $capabilities->{resources}   = {%$caps, $notify ? (subscribe => true) : ()}
+    if @{$self->resources} || @{$self->resource_templates} || $skills;
+  $capabilities->{tools} = $caps if @{$self->tools};
 
   my $result = {supportedVersions => SUPPORTED_VERSIONS, capabilities => $capabilities};
   if (defined(my $instructions = $self->instructions)) { $result->{instructions} = $instructions }
@@ -105,10 +153,18 @@ sub _handle_discover ($self) {
 
 sub _handle_listen ($self, $params, $id, $context) {
   my $transport = $self->transport;
-  return MCP::Server::Subscription->new(id => $id, notifications => $params->{notifications} // {})
-    if $transport && $transport->notifications;
-  $context->status(404);
-  return _jsonrpc_error(METHOD_NOT_FOUND, "Method 'subscriptions/listen' not found", $id);
+  unless ($transport && $transport->notifications) {
+    $context->status(404);
+    return _jsonrpc_error(METHOD_NOT_FOUND, "Method 'subscriptions/listen' not found", $id);
+  }
+
+  # Updates would reveal resources the caller is not allowed to read
+  my $filter = {%{$params->{notifications} // {}}};
+  if (ref(my $uris = $filter->{resourceSubscriptions}) eq 'ARRAY') {
+    $filter->{resourceSubscriptions} = [grep { $self->_is_readable($_, $context) } @$uris];
+  }
+
+  return MCP::Server::Subscription->new(id => $id, notifications => $filter);
 }
 
 sub _handle_prompts_list ($self, $context) {
@@ -118,7 +174,7 @@ sub _handle_prompts_list ($self, $context) {
   for my $prompt (@$all) {
     next unless $context->has_scope(@{$prompt->scopes});
     my $info = {name => $prompt->name, description => $prompt->description, arguments => $prompt->arguments};
-    push @prompts, $info;
+    push @prompts, _describe($prompt, $info);
     push @listed,  $prompt;
   }
 
@@ -149,24 +205,56 @@ sub _handle_resources_list ($self, $context) {
       description => $resource->description,
       mimeType    => $resource->mime_type
     };
-    push @resources, $info;
+    my $annotations = $resource->annotations;
+    $info->{annotations} = $annotations if keys %$annotations;
+    if (defined(my $size = $resource->size)) { $info->{size} = $size }
+    push @resources, _describe($resource, $info);
     push @listed,    $resource;
   }
 
   return {resources => \@resources}, $self->_list_cache_hints('resources', $all, \@listed);
 }
 
+sub _handle_resources_templates_list ($self, $context) {
+  my $all = $self->_resource_templates($context);
+
+  my (@templates, @listed);
+  for my $template (@$all) {
+    next unless $context->has_scope(@{$template->scopes});
+    my $info = {uriTemplate => $template->uri_template, name => $template->name, description => $template->description};
+    if (defined(my $mime_type = $template->mime_type)) { $info->{mimeType} = $mime_type }
+
+    my $annotations = $template->annotations;
+    $info->{annotations} = $annotations if keys %$annotations;
+    push @templates, _describe($template, $info);
+    push @listed,    $template;
+  }
+
+  return {resourceTemplates => \@templates}, $self->_list_cache_hints('resource_templates', $all, \@listed);
+}
+
 sub _handle_resources_read ($self, $params, $id, $context) {
   my $uri = $params->{uri} // '';
   return _jsonrpc_error(INVALID_PARAMS, "Resource '$uri' not found", $id)
-    unless my $resource = first { $_->uri eq $uri } @{$self->_resources($context)};
+    unless my $resource = $self->_find_resource($uri, $context);
   if (my $err = $self->_check_scope($resource, $context, $id)) { return $err }
-  my $hints
-    = $self->_state($context, $params, 'resources/read', $uri)
-    ? undef
-    : _cache_hints($resource->cache_ttl, @{$resource->scopes} ? 'private' : $resource->cache_scope);
+  my $hints = $self->_state($context, $params, 'resources/read', $uri) ? undef : _primitive_cache_hints($resource);
 
   return $self->_respond($resource->call($context), $id, $context, $hints);
+}
+
+sub _handle_skills_get ($self, $params, $id, $context) {
+  my $uri = $params->{uri} // '';
+  return _jsonrpc_error(INVALID_PARAMS, "Skill '$uri' not found", $id)
+    unless my $skill = first { $_->uri eq $uri } @{$self->_skills($context)};
+  if (my $err = $self->_check_scope($skill, $context, $id)) { return $err }
+  return $self->_jsonrpc_response({skill => $skill->entry}, $id, _primitive_cache_hints($skill));
+}
+
+sub _handle_skills_list ($self, $context) {
+  my $all    = $self->_skills($context);
+  my @listed = grep { $context->has_scope(@{$_->scopes}) } @$all;
+  return {skills => [map { $_->entry } @listed]}, $self->_list_cache_hints('skills', $all, \@listed);
 }
 
 sub _handle_tools_call ($self, $params, $id, $context) {
@@ -196,7 +284,7 @@ sub _handle_tools_list ($self, $context) {
 
     my $annotations = $tool->annotations;
     $info->{annotations} = $annotations if keys %$annotations;
-    push @tools,  $info;
+    push @tools,  _describe($tool, $info);
     push @listed, $tool;
   }
 
@@ -240,6 +328,14 @@ sub _check_scope ($self, $primitive, $context, $id) {
   return _jsonrpc_error(INSUFFICIENT_SCOPE, 'Insufficient scope', $id);
 }
 
+sub _describe ($primitive, $info) {
+  my ($icons, $meta, $title) = ($primitive->icons, $primitive->meta, $primitive->title);
+  $info->{_meta} = $meta  if keys %$meta;
+  $info->{icons} = $icons if @$icons;
+  $info->{title} = $title if defined $title;
+  return $info;
+}
+
 sub _dispatch ($self, $request, $id, $context) {
   my $method = $request->{method};
   my $params = $request->{params} // {};
@@ -276,6 +372,20 @@ sub _dispatch ($self, $request, $id, $context) {
   elsif ($method eq 'resources/read') {
     return $self->_handle_resources_read($params, $id, $context);
   }
+  elsif ($method eq 'resources/templates/list') {
+    my ($result, $hints) = $self->_handle_resources_templates_list($context);
+    return $self->_jsonrpc_response($result, $id, $hints);
+  }
+  elsif ($method eq 'completion/complete') {
+    return $self->_handle_complete($params, $id, $context);
+  }
+  elsif ($method eq 'skills/list') {
+    my ($result, $hints) = $self->_handle_skills_list($context);
+    return $self->_jsonrpc_response($result, $id, $hints);
+  }
+  elsif ($method eq 'skills/get') {
+    return $self->_handle_skills_get($params, $id, $context);
+  }
   elsif ($method eq 'subscriptions/listen') {
     return $self->_handle_listen($params, $id, $context);
   }
@@ -285,10 +395,30 @@ sub _dispatch ($self, $request, $id, $context) {
   return _jsonrpc_error(METHOD_NOT_FOUND, "Method '$method' not found", $id);
 }
 
+sub _find_resource ($self, $uri, $context) {
+  my $resource = first { $_->uri eq $uri } @{$self->_resources($context)};
+  return $resource if $resource;
+
+  for my $primitive (@{$self->_skills($context)}, @{$self->_resource_templates($context)}) {
+    if ($resource = $primitive->match($uri)) { return $resource }
+  }
+
+  return undef;
+}
+
 sub _internal_error ($self, $context, $id, $err) {
+  return _jsonrpc_error(INVALID_PARAMS, $err->message, $id)
+    if blessed($err) && $err->isa('MCP::Exception::RequestState');
+
   $self->log->error("MCP request failed: $err");
   $context->status(500);
   return _jsonrpc_error(INTERNAL_ERROR, 'Internal error', $id);
+}
+
+sub _is_readable ($self, $uri, $context) {
+  return undef if !defined $uri || ref $uri;
+  return undef unless my $resource = $self->_find_resource($uri, $context);
+  return $context->has_scope(@{$resource->scopes});
 }
 
 sub _jsonrpc_error ($code, $message, $id = undef, $data = undef) {
@@ -309,10 +439,44 @@ sub _list_cache_hints ($self, $event, $all, $listed) {
   return _cache_hints(min(map { $_->cache_ttl } @$listed) // 0, $private ? 'private' : 'public');
 }
 
+sub _missing_capabilities ($requests, $declared) {
+  my $missing = {};
+  for my $request (values %$requests) {
+    my $method = $request->{method} // '';
+    my $params = $request->{params} // {};
+
+    if ($method eq 'elicitation/create') {
+      my $mode      = $params->{mode} // 'form';
+      my $supported = $declared->{elicitation};
+
+      # No modes at all is the same as only form mode
+      next if $supported && ($supported->{$mode} || ($mode eq 'form' && !$supported->{url}));
+      $missing->{elicitation}{$mode} = {};
+    }
+    elsif ($method eq 'roots/list') { $missing->{roots} = {} unless $declared->{roots} }
+    elsif ($method eq 'sampling/createMessage') {
+      my $supported = $declared->{sampling};
+      $missing->{sampling} //= {} unless $supported;
+      $missing->{sampling}{tools} = {} if ($params->{tools} || $params->{toolChoice}) && !($supported // {})->{tools};
+    }
+  }
+  return $missing;
+}
+
+sub _primitive_cache_hints ($primitive) {
+  return _cache_hints($primitive->cache_ttl, @{$primitive->scopes} ? 'private' : $primitive->cache_scope);
+}
+
 sub _prompts ($self, $context) {
   my $prompts = [@{$self->prompts}];
   $self->emit('prompts', $prompts, $context);
   return $prompts;
+}
+
+sub _resource_templates ($self, $context) {
+  my $templates = [@{$self->resource_templates}];
+  $self->emit('resource_templates', $templates, $context);
+  return $templates;
 }
 
 sub _resources ($self, $context) {
@@ -322,9 +486,31 @@ sub _resources ($self, $context) {
 }
 
 sub _respond ($self, $result, $id, $context, $hints = undef) {
-  return $self->_jsonrpc_response($result, $id, $hints) unless blessed($result) && $result->isa('Mojo::Promise');
-  return $result->then(sub { $self->_jsonrpc_response($_[0], $id, $hints) })
+  return $self->_result($result, $id, $context, $hints) unless blessed($result) && $result->isa('Mojo::Promise');
+  return $result->then(sub { $self->_result($_[0], $id, $context, $hints) })
     ->catch(sub { $self->_internal_error($context, $id, $_[0]) });
+}
+
+sub _result ($self, $result, $id, $context, $hints) {
+
+  # Only resources can turn out to not exist after they have been called
+  return _jsonrpc_error(INVALID_PARAMS, 'Resource not found', $id) unless defined $result;
+
+  if (my $requests = $result->{inputRequests}) {
+    my $missing = _missing_capabilities($requests, $context->client_capabilities // {});
+    if (keys %$missing) {
+      $context->status(400);
+      my $data = {requiredCapabilities => $missing};
+      return _jsonrpc_error(MISSING_CLIENT_CAPABILITY, 'Missing required client capability', $id, $data);
+    }
+  }
+  return $self->_jsonrpc_response($result, $id, $hints);
+}
+
+sub _skills ($self, $context) {
+  my $skills = [@{$self->skills}];
+  $self->emit('skills', $skills, $context);
+  return $skills;
 }
 
 sub _state ($self, $context, $params, @binding) {
@@ -398,11 +584,23 @@ L<MCP::Server> inherits all events from L<Mojo::EventEmitter> and emits the foll
 
 Emitted whenever the list of prompts is accessed.
 
+=head2 resource_templates
+
+  $server->on(resource_templates => sub ($server, $templates, $context) { ... });
+
+Emitted whenever the list of resource templates is accessed.
+
 =head2 resources
 
   $server->on(resources => sub ($server, $resources, $context) { ... });
 
 Emitted whenever the list of resources is accessed.
+
+=head2 skills
+
+  $server->on(skills => sub ($server, $skills, $context) { ... });
+
+Emitted whenever the list of skills is accessed, which includes reading resources.
 
 =head2 tools
 
@@ -429,6 +627,14 @@ hints for the other cacheable results are declared per primitive with L<MCP::Pri
 
 How long C<server/discover> results may be cached, in milliseconds. Defaults to C<0>, which means the document must
 be revalidated on every request.
+
+=head2 extensions
+
+  my $extensions = $server->extensions;
+  $server        = $server->extensions({'com.example/my-extension' => {}});
+
+Protocol extensions to advertise with C<server/discover>, as a hash reference with settings for every extension
+identifier. Defaults to an empty hash reference.
 
 =head2 instructions
 
@@ -467,12 +673,26 @@ The name of the server, used for identification.
 
 An array reference containing registered prompts.
 
+=head2 resource_templates
+
+  my $templates = $server->resource_templates;
+  $server       = $server->resource_templates([MCP::ResourceTemplate->new]);
+
+An array reference containing registered resource templates.
+
 =head2 resources
 
   my $resources = $server->resources;
   $server      = $server->resources([MCP::Resource->new]);
 
 An array reference containing registered resources.
+
+=head2 skills
+
+  my $skills = $server->skills;
+  $server    = $server->skills([MCP::Skill->new]);
+
+An array reference containing registered skills.
 
 =head2 state_secret
 
@@ -534,6 +754,13 @@ stream. Notifications yield C<undef>.
 Broadcast a C<notifications/$kind/list_changed> JSON-RPC notification to all connected clients. Returns true on
 success, or C<undef> if no notification could be delivered.
 
+=head2 notify_resource_updated
+
+  my $bool = $server->notify_resource_updated('file:///path/to/resource.txt');
+
+Send a C<notifications/resources/updated> JSON-RPC notification to all clients that subscribed to the resource with
+this URI. Returns true on success, or C<undef> if no notification could be delivered.
+
 =head2 oauth_metadata
 
   my $metadata = $server->oauth_metadata(
@@ -543,7 +770,8 @@ success, or C<undef> if no notification could be delivered.
 
 Build an OAuth 2.0 Protected Resource Metadata document from the given fields, to be served from
 C</.well-known/oauth-protected-resource>. Unless C<scopes_supported> is provided, it is filled in with the sorted
-union of all scopes declared by registered tools, prompts, and resources.
+union of all scopes declared by registered tools, prompts, resources, resource templates, and
+skills.
 
 =head2 prompt
 
@@ -567,6 +795,25 @@ Register a new prompt with the server.
   );
 
 Register a new resource with the server.
+
+=head2 resource_template
+
+  my $template = $server->resource_template(
+    uri_template => 'user://{name}/profile',
+    name         => 'profile',
+    description  => 'A sample resource template',
+    code         => sub ($resource, $args) { ... }
+  );
+
+Register a new resource template with the server, see L<MCP::ResourceTemplate/"uri_template"> for the supported
+syntax. Resources registered with L</"resource"> take precedence.
+
+=head2 skill
+
+  my $skill = $server->skill(path => '/home/sri/skills/code-review');
+
+Register a new skill with the server, or throw an exception if it is not valid, see L<MCP::Skill/"load"> for the
+requirements. The Skills extension is still in beta and might change in incompatible ways.
 
 =head2 to_action
 

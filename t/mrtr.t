@@ -5,6 +5,7 @@ use Test::More;
 use Mojolicious::Lite;
 use Test::Mojo;
 use MCP::Client;
+use MCP::Constants qw(MISSING_CLIENT_CAPABILITY);
 use MCP::Server;
 use Mojo::JSON qw(true);
 
@@ -52,6 +53,13 @@ $server->resource(
   }
 );
 
+$server->tool(
+  name => 'ask',
+  code => sub ($tool, $args) {
+    return $tool->input_required({input => $args});
+  }
+);
+
 my $expired = MCP::Server->new(state_secret => 'test-secret', state_timeout => -1);
 $expired->tool(name => 'deploy', input_schema => $schema, code => $deploy);
 
@@ -65,9 +73,10 @@ any '/expired' => $expired->to_action;
 
 my $t      = Test::Mojo->new;
 my $client = MCP::Client->new(
-  ua      => $t->ua,
-  url     => $t->ua->server->url->path('/mcp'),
-  headers => {Authorization => 'Bearer alice'}
+  capabilities => {elicitation => {}},
+  ua           => $t->ua,
+  url          => $t->ua->server->url->path('/mcp'),
+  headers      => {Authorization => 'Bearer alice'}
 );
 
 my $state;
@@ -97,42 +106,45 @@ subtest 'Retry (no input responses)' => sub {
 };
 
 subtest 'Tampered state' => sub {
-  my $tampered = $state;
-  substr $tampered, 0, 1, 'X';
   my $responses = {confirm => {action => 'accept', content => {ok => true}}};
-  my $result
-    = $client->call_tool('deploy', {target => 'prod'}, {input_responses => $responses, request_state => $tampered});
-  is $result->{resultType}, 'input_required', 'asked again';
+  for my $tampered ('X' . substr($state, 1), "$state-TAMPERED", $state =~ s/=\z//r) {
+    my $options = {input_responses => $responses, request_state => $tampered};
+    ok !eval { $client->call_tool('deploy', {target => 'prod'}, $options); 1 }, 'rejected';
+    like $@, qr/Error -32602: Invalid or expired request state/, 'right error';
+  }
 };
 
 subtest 'State from another tool' => sub {
-  my $result = $client->call_tool('steal', {}, {request_state => $state});
-  is_deeply $result->{content}, [{text => 'No state', type => 'text'}], 'tool call result';
+  ok !eval { $client->call_tool('steal', {}, {request_state => $state}); 1 }, 'rejected';
+  like $@, qr/Error -32602: Invalid or expired request state/, 'right error';
+
+  my $result = $client->call_tool('steal');
+  is_deeply $result->{content}, [{text => 'No state', type => 'text'}], 'no state is not an error';
 };
 
 subtest 'State from another principal' => sub {
   my $bob = MCP::Client->new(
-    ua      => $t->ua,
-    url     => $t->ua->server->url->path('/mcp'),
-    headers => {Authorization => 'Bearer bob'}
+    capabilities => {elicitation => {}},
+    ua           => $t->ua,
+    url          => $t->ua->server->url->path('/mcp'),
+    headers      => {Authorization => 'Bearer bob'}
   );
-  my $responses = {confirm => {action => 'accept', content => {ok => true}}};
-  my $result = $bob->call_tool('deploy', {target => 'prod'}, {input_responses => $responses, request_state => $state});
-  is $result->{resultType}, 'input_required', 'asked again';
+  my $responses = {confirm         => {action => 'accept', content => {ok => true}}};
+  my $options   = {input_responses => $responses, request_state => $state};
+  ok !eval { $bob->call_tool('deploy', {target => 'prod'}, $options); 1 }, 'rejected';
+  like $@, qr/Error -32602: Invalid or expired request state/, 'right error';
 };
 
 subtest 'Expired state' => sub {
-  my $stale = MCP::Client->new(ua => $t->ua, url => $t->ua->server->url->path('/expired'));
+  my $stale
+    = MCP::Client->new(capabilities => {elicitation => {}}, ua => $t->ua, url => $t->ua->server->url->path('/expired'));
   my $first = $stale->call_tool('deploy', {target => 'prod'});
   is $first->{resultType}, 'input_required', 'result type';
 
-  my $responses = {confirm => {action => 'accept', content => {ok => true}}};
-  my $result    = $stale->call_tool(
-    'deploy',
-    {target          => 'prod'},
-    {input_responses => $responses, request_state => $first->{requestState}}
-  );
-  is $result->{resultType}, 'input_required', 'asked again';
+  my $responses = {confirm         => {action => 'accept', content => {ok => true}}};
+  my $options   = {input_responses => $responses, request_state => $first->{requestState}};
+  ok !eval { $stale->call_tool('deploy', {target => 'prod'}, $options); 1 }, 'rejected';
+  like $@, qr/Error -32602: Invalid or expired request state/, 'right error';
 };
 
 subtest 'Prompt' => sub {
@@ -144,6 +156,40 @@ subtest 'Prompt' => sub {
   my $retry = $client->get_prompt('plan', {}, {request_state => $result->{requestState}});
   is $retry->{resultType},                 'complete',        'result type';
   is $retry->{messages}[0]{content}{text}, 'Ready to deploy', 'prompt result';
+};
+
+subtest 'Client capabilities' => sub {
+  my $ask = sub ($capabilities, $method, $params = {}) {
+    my $request = $client->capabilities($capabilities)
+      ->build_request('tools/call', {name => 'ask', arguments => {method => $method, params => $params}});
+    return $client->send_request($request);
+  };
+
+  my $response = $ask->({}, 'elicitation/create');
+  is $response->{error}{code},    MISSING_CLIENT_CAPABILITY,            'error code';
+  is $response->{error}{message}, 'Missing required client capability', 'error message';
+  is_deeply $response->{error}{data}, {requiredCapabilities => {elicitation => {form => {}}}}, 'required capabilities';
+
+  my $accepted = sub (@args) { ($ask->(@args)->{result} // {})->{resultType} };
+  my $required = sub (@args) { $ask->(@args)->{error}{data}{requiredCapabilities} };
+  is $accepted->({elicitation => {}}, 'elicitation/create'), 'input_required', 'form mode is the default';
+  is $accepted->({elicitation => {form => {}}}, 'elicitation/create'), 'input_required', 'form mode declared';
+  is $accepted->({elicitation => {url => {}}}, 'elicitation/create', {mode => 'url'}), 'input_required', 'URL mode';
+  is_deeply $required->({elicitation => {}}, 'elicitation/create', {mode => 'url'}), {elicitation => {url => {}}},
+    'URL mode missing';
+  is_deeply $required->({elicitation => {url => {}}}, 'elicitation/create'), {elicitation => {form => {}}},
+    'form mode missing';
+
+  is $accepted->({roots    => {}}, 'roots/list'),             'input_required', 'roots';
+  is $accepted->({sampling => {}}, 'sampling/createMessage'), 'input_required', 'sampling';
+  is $accepted->({sampling => {tools => {}}}, 'sampling/createMessage', {tools => []}), 'input_required',
+    'sampling with tools';
+  is_deeply $required->({}, 'roots/list'),             {roots    => {}}, 'roots missing';
+  is_deeply $required->({}, 'sampling/createMessage'), {sampling => {}}, 'sampling missing';
+  is_deeply $required->({sampling => {}}, 'sampling/createMessage', {tools => []}), {sampling => {tools => {}}},
+    'sampling with tools missing';
+
+  $client->capabilities({elicitation => {}});
 };
 
 subtest 'Resource cache hints' => sub {

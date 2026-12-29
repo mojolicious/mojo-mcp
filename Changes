@@ -3,6 +3,32 @@
   - Tool arguments that do not match the input schema are now reported as a tool execution error with isError set,
     as the specification requires, instead of an INVALID_PARAMS error, so the model can correct them. Arguments
     that are not an object are still answered with INVALID_PARAMS.
+  - Input requests the client did not declare a capability for are now answered with a MISSING_CLIENT_CAPABILITY
+    error, as the specification requires. This is a breaking change for clients that do not declare the elicitation,
+    roots, or sampling capability, but relied on receiving such requests anyway.
+  - Request state that was tampered with, has expired, or belongs to a different primitive or principal is now answered
+    with an INVALID_PARAMS error, as the specification requires. This is a breaking change for code that relied on
+    request_state returning undef in those cases to ask again.
+  - Added support for the Mcp-Param-* headers declared with x-mcp-header to MCP::Client. Tools with invalid
+    annotations are now left out of the list_tools result.
+  - Added support for resource templates, with a new MCP::ResourceTemplate class, resource_template method,
+    resource_templates attribute and event in MCP::Server, and a list_resource_templates method in MCP::Client.
+  - Added support for argument completion in prompts and resource templates, with a completions attribute and complete
+    method in MCP::Primitive, and a complete method in MCP::Client.
+  - Added support for resource update notifications, with a notify_resource_updated method in MCP::Server.
+  - Added support for the Skills extension, with a new MCP::Skill class, a skill method, skills attribute and event in
+    MCP::Server, and get_skill and list_skills methods in MCP::Client. Note that the extension is still in beta.
+  - Added icons, meta, and title attributes to MCP::Primitive.
+  - Added annotations and size attributes to MCP::Resource.
+  - Added extensions attribute to MCP::Server.
+  - Added a validate_header_params method to MCP::Tool.
+  - Resources that return undef are now answered with an INVALID_PARAMS error, instead of a result without content.
+  - Fixed a bug in MCP::Client where header values with leading or trailing spaces were not encoded.
+  - Fixed a bug in MCP::Server::Context where request_state accepted state with additional characters at the end.
+  - Fixed bugs in MCP::Server::Transport::HTTP where invalid Base64 in routing headers was accepted, and trailing
+    whitespace was not ignored.
+  - Fixed a bug in MCP::Tool where structured_result replaced error results that did not match the output schema.
+  - Fixed a bug where Mcp-Param-* headers for nullable booleans and integers were not compared correctly.
 
 0.15  2026-07-30
   - Updated to MCP protocol revision 2026-07-28, which makes the protocol stateless. This is a breaking change for

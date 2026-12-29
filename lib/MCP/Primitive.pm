@@ -1,12 +1,29 @@
 package MCP::Primitive;
 use Mojo::Base -base, -signatures;
 
-use Carp qw(croak);
+use Carp       qw(croak);
+use List::Util qw(min);
 use MCP::Server::Context;
+use Mojo::JSON   qw(false true);
+use Scalar::Util qw(blessed);
+
+use constant MAX_COMPLETIONS => 100;
 
 has cache_scope => 'public';
 has cache_ttl   => 0;
+has completions => sub { {} };
+has icons       => sub { [] };
+has meta        => sub { {} };
 has scopes      => sub { [] };
+has 'title';
+
+sub complete ($self, $name, $value, $args, $context) {
+  local $self->{context} = $context;
+  return _completion([]) unless my $code = $self->completions->{$name};
+  my $result = $self->$code($value, $args);
+  return $result->then(sub { _completion($_[0]) }) if blessed($result) && $result->isa('Mojo::Promise');
+  return _completion($result);
+}
 
 sub context ($self) { $self->{context} || MCP::Server::Context->new }
 
@@ -16,6 +33,12 @@ sub input_required ($self, $input_requests = undef, $state = undef) {
   $result->{inputRequests} = $input_requests                    if $input_requests;
   $result->{requestState}  = $self->context->seal_state($state) if defined $state;
   return $result;
+}
+
+sub _completion ($values) {
+  my $total = @$values;
+  my @first = map {"$_"} @$values[0 .. min($total, MAX_COMPLETIONS) - 1];
+  return {completion => {hasMore => $total > MAX_COMPLETIONS ? true : false, total => $total, values => \@first}};
 }
 
 1;
@@ -36,7 +59,7 @@ MCP::Primitive - Primitive base class
 =head1 DESCRIPTION
 
 L<MCP::Primitive> is a base class for MCP (Model Context Protocol) primitives such as L<MCP::Tool>, L<MCP::Prompt>,
-and L<MCP::Resource>.
+L<MCP::Resource>, L<MCP::ResourceTemplate>, and L<MCP::Skill>.
 
 =head1 ATTRIBUTES
 
@@ -59,6 +82,36 @@ whenever L</"scopes"> is not empty.
 How long results derived from this primitive may be cached, in milliseconds. Defaults to C<0>, which means results
 must be revalidated on every request.
 
+=head2 completions
+
+  my $completions = $primitive->completions;
+  $primitive      = $primitive->completions({language => sub ($primitive, $value, $args) { ... }});
+
+Callbacks suggesting values for the arguments of an L<MCP::Prompt> or L<MCP::ResourceTemplate>, keyed by argument
+name. They receive what the user has typed so far and a hash reference with the arguments that have already been
+filled in, and return an array reference with suggestions, best ones first, or a L<Mojo::Promise> resolving to one.
+
+  completions => {
+    language => sub ($prompt, $value, $args) {
+      return [grep {/^\Q$value/i} qw(JavaScript Perl Python Ruby)];
+    }
+  }
+
+=head2 icons
+
+  my $icons  = $primitive->icons;
+  $primitive = $primitive->icons([{src => 'https://example.com/icon.png', mimeType => 'image/png', sizes => ['48x48']}]);
+
+Icons a client may display for this primitive, as an array reference. Defaults to no icons.
+
+=head2 meta
+
+  my $meta   = $primitive->meta;
+  $primitive = $primitive->meta({'com.example/category' => 'maintenance'});
+
+Additional metadata to list this primitive with, sent as C<_meta>. Extensions use this to attach their own information.
+Defaults to an empty hash reference.
+
 =head2 scopes
 
   my $scopes = $primitive->scopes;
@@ -69,9 +122,23 @@ local authorization policy layered on the HTTP transport's L<MCP::Server::Transp
 MCP metadata, and is only enforced for requests that supply scopes (so it has no effect over stdio). Defaults to no
 required scopes.
 
+=head2 title
+
+  my $title  = $primitive->title;
+  $primitive = $primitive->title('Deploy to production');
+
+Human-readable name of this primitive for display purposes. Clients fall back to the name if there is none.
+
 =head1 METHODS
 
 L<MCP::Primitive> inherits all methods from L<Mojo::Base> and implements the following new ones.
+
+=head2 complete
+
+  my $result = $primitive->complete($name, $value, $args, $context);
+
+Suggests values for an argument with L</"completions">, returning a result with no more than C<100> of them. The result
+can be a promise or a direct value.
 
 =head2 context
 
@@ -103,13 +170,13 @@ arguments is required.
   }, {target => $args->{target}});
 
 Input requests are keyed by names of your choosing, which the client mirrors back in
-L<MCP::Server::Context/"input_responses">. Only ask for capabilities the client declared in
-L<MCP::Server::Context/"client_capabilities">.
+L<MCP::Server::Context/"input_responses">. Clients that did not declare the capabilities needed to answer them receive
+an error instead, so check L<MCP::Server::Context/"client_capabilities"> first if you have an alternative to offer.
 
 The optional state is any Perl data structure, and is sealed with L<MCP::Server::Context/"seal_state"> before it
 travels through the client, so a retry can pick up where the first call left off without the server having to
-remember anything. Read it back with L<MCP::Server::Context/"request_state">, which returns C<undef> for state that
-cannot be trusted; treat that like a first call and ask again.
+remember anything. Read it back with L<MCP::Server::Context/"request_state">. State that cannot be trusted is rejected
+with an error.
 
 =head1 SEE ALSO
 

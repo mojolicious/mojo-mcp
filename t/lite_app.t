@@ -22,6 +22,31 @@ subtest 'List changed without streaming' => sub {
   is $server->notify_list_changed('tools'), undef, 'no broadcast without streaming';
 };
 
+subtest 'Metadata' => sub {
+  my $icons  = [{src => 'https://example.com/icon.png', mimeType => 'image/png', sizes => ['48x48']}];
+  my %common = (icons => $icons, meta => {'com.example/foo' => 'bar'}, name => 'test', title => 'Test');
+  my $server = MCP::Server->new(extensions => {'com.example/test' => {foo => true}});
+  $server->prompt(%common);
+  $server->resource(%common, annotations => {priority => 0.8}, size => 23);
+  $server->tool(%common);
+
+  my $client  = MCP::Client->new;
+  my $request = sub ($method) { $server->handle($client->build_request($method), MCP::Server::Context->new)->{result} };
+  is_deeply $request->('server/discover')->{capabilities}{extensions}, {'com.example/test' => {foo => true}},
+    'extensions';
+
+  for my $type (qw(prompts resources tools)) {
+    my $info = $request->("$type/list")->{$type}[0];
+    is_deeply $info->{icons}, $icons, "icons for $type";
+    is_deeply $info->{_meta}, {'com.example/foo' => 'bar'}, "metadata for $type";
+    is $info->{title}, 'Test', "title for $type";
+  }
+
+  my $resource = $request->('resources/list')->{resources}[0];
+  is_deeply $resource->{annotations}, {priority => 0.8}, 'resource annotations';
+  is $resource->{size}, 23, 'resource size';
+};
+
 subtest 'MCP endpoint' => sub {
   $t->get_ok('/mcp')->status_is(405)->content_like(qr/Method not allowed/);
   $t->delete_ok('/mcp')->status_is(405)->content_like(qr/Method not allowed/);
@@ -52,7 +77,7 @@ subtest 'MCP endpoint' => sub {
     is $result->{tools}[0]{description}, 'Echo the input text', 'tool description';
     is_deeply $result->{tools}[0]{inputSchema},
       {type => 'object', properties => {msg => {type => 'string'}}, required => ['msg']}, 'tool input schema';
-    ok !exists($result->{tools}[0]{outputSchema}), 'no output schema';
+    ok !exists($result->{tools}[0]{$_}), "no $_" for qw(_meta icons outputSchema title);
     is_deeply $result->{tools}[0]{annotations}, {title => 'echo'}, 'corrent number of annotations';
     is $result->{tools}[1]{name},        'echo_async',                         'tool name';
     is $result->{tools}[1]{description}, 'Echo the input text asynchronously', 'tool description';
