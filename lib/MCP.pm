@@ -1,7 +1,7 @@
 package MCP;
 use Mojo::Base -base, -signatures;
 
-our $VERSION = '0.16';
+our $VERSION = '1.00';
 
 1;
 
