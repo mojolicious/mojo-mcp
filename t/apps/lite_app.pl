@@ -22,7 +22,7 @@ $server->tool(
   input_schema => {type => 'object', properties => {msg => {type => 'string'}}, required => ['msg']},
   code         => sub ($tool, $args) {
     my $promise = Mojo::Promise->new;
-    Mojo::IOLoop->timer(0.5 => sub { $promise->resolve("Echo (async): $args->{msg}") });
+    Mojo::IOLoop->timer(0.01 => sub { $promise->resolve("Echo (async): $args->{msg}") });
     return $promise;
   }
 );
@@ -114,7 +114,7 @@ $server->prompt(
   arguments   => [{name => 'msg', description => 'Message to echo', required => 1}],
   code        => sub ($prompt, $args) {
     my $promise = Mojo::Promise->new;
-    Mojo::IOLoop->timer(0.5 => sub { $promise->resolve("Tell the user (async): $args->{msg}") });
+    Mojo::IOLoop->timer(0.01 => sub { $promise->resolve("Tell the user (async): $args->{msg}") });
     return $promise;
   }
 );
@@ -156,7 +156,7 @@ $server->resource(
   mime_type   => 'text/plain',
   code        => sub ($resource) {
     my $promise = Mojo::Promise->new;
-    Mojo::IOLoop->timer(0.5 => sub { $promise->resolve("This is an asynchronous text resource.") });
+    Mojo::IOLoop->timer(0.01 => sub { $promise->resolve("This is an asynchronous text resource.") });
     return $promise;
   }
 );

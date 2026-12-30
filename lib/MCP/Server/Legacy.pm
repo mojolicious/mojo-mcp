@@ -28,18 +28,13 @@ sub legacy_request ($version, $request) {
   return (grep { $_ eq $version } @VERSIONS) ? $version : undef;
 }
 
-sub legacy_result ($server, $method, $version) {
+sub legacy_result ($server, $method, $version, $kinds) {
   return {} if $method eq 'ping';
   return undef unless $method eq 'initialize';
 
-  my $capabilities = {};
-  $capabilities->{prompts}   = {} if @{$server->prompts};
-  $capabilities->{resources} = {} if @{$server->resources};
-  $capabilities->{tools}     = {} if @{$server->tools};
-
   return {
     protocolVersion => $version,
-    capabilities    => $capabilities,
+    capabilities    => {map { $_ => {} } @$kinds},
     serverInfo      => {name => $server->name, version => $server->version}
   };
 }
@@ -87,10 +82,10 @@ without one is assumed to be legacy.
 
 =head2 legacy_result
 
-  my $result = legacy_result($server, $method, $version);
+  my $result = legacy_result($server, $method, $version, ['prompts', 'tools']);
 
 The result for a C<initialize> or C<ping> request, or C<undef> for every other method. The handshake echoes the
-requested protocol revision and advertises the same primitives as C<server/discover>, but never C<listChanged>,
+requested protocol revision and advertises the given kinds of primitives, but never C<listChanged>,
 since list change notifications are not supported.
 
 =head1 SEE ALSO

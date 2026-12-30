@@ -1,18 +1,15 @@
 package MCP::Prompt;
 use Mojo::Base 'MCP::Primitive', -signatures;
 
-use Scalar::Util qw(blessed);
-
 has arguments   => sub { [] };
 has code        => sub { die 'Prompt code not implemented' };
 has description => 'Generic MCP prompt';
 has name        => 'prompt';
 
-sub call ($self, $args, $context) {
-  local $self->{context} = $context;
-  my $result = $self->code->($self, $args);
-  return $result->then(sub { $self->_type_check($_[0]) }) if blessed($result) && $result->isa('Mojo::Promise');
-  return $self->_type_check($result);
+sub call ($self, $args, $context) { return $self->_call($context, $args) }
+
+sub entry ($self) {
+  return $self->_entry({name => $self->name, description => $self->description, arguments => $self->arguments});
 }
 
 sub text_prompt ($self, $text, $role = 'user', $description = undef) {
@@ -94,6 +91,12 @@ L<MCP::Prompt> inherits all methods from L<MCP::Primitive> and implements the fo
 
 Calls the prompt with the given arguments and context, returning a result. The result can be a promise or a direct
 value.
+
+=head2 entry
+
+  my $entry = $prompt->entry;
+
+The entry for this prompt in the C<prompts/list> result.
 
 =head2 text_prompt
 

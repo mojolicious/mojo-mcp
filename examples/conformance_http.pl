@@ -336,8 +336,5 @@ $server->prompt(
 
 $server->skill(path => curfile->dirname->sibling('t', 'skills', 'code-review'));
 
-any '/mcp' => $server->to_action({
-  streaming => 1,
-  origins   => sub ($c, $origin) { $origin =~ m!^https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\z! }
-});
+any '/mcp' => $server->to_action({streaming => 1});
 app->start;

@@ -142,6 +142,19 @@ subtest 'Current clients are unaffected' => sub {
     ->json_is('/result/supportedVersions/0' => PROTOCOL_VERSION);
 };
 
+subtest 'Capabilities' => sub {
+  my $server     = MCP::Server->new;
+  my $initialize = sub {
+    my $context = MCP::Server::Context->new(legacy => '2025-11-25');
+    return $server->handle({jsonrpc => '2.0', id => 1, method => 'initialize'}, $context)->{result}{capabilities};
+  };
+  is_deeply $initialize->(), {}, 'no capabilities';
+  $server->resource_template;
+  is_deeply $initialize->(), {resources => {}}, 'templates are resources';
+  $server->on(tools => sub { });
+  is_deeply $initialize->(), {resources => {}, tools => {}}, 'tools added by events';
+};
+
 subtest 'Stdio' => sub {
   plan skip_all => 'set TEST_STDIO to enable this test (developer only!)' unless $ENV{TEST_STDIO} || $ENV{TEST_ALL};
 
@@ -159,6 +172,12 @@ subtest 'Stdio' => sub {
     });
   is $res->{id}, 2, 'request id';
   is_deeply $res->{result}{content}, [{text => 'Echo: hi', type => 'text'}], 'tool call result';
+
+  $test->send({jsonrpc => '2.0', id => 3, method => 'initialize', params => {protocolVersion => '2025-03-26'}});
+  $res = $test->send({jsonrpc => '2.0', id => 4, method => 'tools/call', params => {name => 'version'}});
+  is $res->{result}{content}[0]{text}, '2025-03-26', 'version from handshake';
+  is $test->request('tools/call', {name => 'version'})->{result}{content}[0]{text}, PROTOCOL_VERSION,
+    'current requests still work';
 
   ok $test->stop, 'process stopped';
 };

@@ -17,12 +17,14 @@ has meta        => sub { {} };
 has scopes      => sub { [] };
 has 'title';
 
+sub cache_hints ($self) {
+  return {cacheScope => @{$self->scopes} ? 'private' : $self->cache_scope, ttlMs => $self->cache_ttl};
+}
+
 sub complete ($self, $name, $value, $args, $context) {
-  local $self->{context} = $context;
-  return _completion([]) unless my $code = $self->completions->{$name};
-  my $result = $self->$code($value, $args);
-  return $result->then(sub { _completion($_[0]) }) if blessed($result) && $result->isa('Mojo::Promise');
-  return _completion($result);
+  my $copy = $self->_with_context($context);
+  my $code = $self->completions->{$name} // sub { [] };
+  return _then(scalar $copy->$code($value, $args), sub ($values) { $copy->_completion($values) });
 }
 
 sub context ($self) { $self->{context} || MCP::Server::Context->new }
@@ -35,11 +37,33 @@ sub input_required ($self, $input_requests = undef, $state = undef) {
   return $result;
 }
 
-sub _completion ($values) {
+sub _call ($self, $context, @args) {
+  my $copy = $self->_with_context($context);
+  return _then(scalar $copy->code->($copy, @args), sub ($result) { $copy->_type_check($result) });
+}
+
+sub _completion ($self, $values) {
   my $total = @$values;
   my @first = map {"$_"} @$values[0 .. min($total, MAX_COMPLETIONS) - 1];
   return {completion => {hasMore => $total > MAX_COMPLETIONS ? true : false, total => $total, values => \@first}};
 }
+
+sub _entry ($self, $info, %optional) {
+  %optional = (%optional, _meta => $self->meta, icons => $self->icons, title => $self->title);
+  for my $key (keys %optional) {
+    next unless defined(my $value = $optional{$key});
+    next if (ref $value eq 'ARRAY' && !@$value) || (ref $value eq 'HASH' && !%$value);
+    $info->{$key} = $value;
+  }
+  return $info;
+}
+
+sub _then ($result, $cb) {
+  return blessed($result) && $result->isa('Mojo::Promise') ? $result->then($cb) : $cb->($result);
+}
+
+# A copy for every call, so asynchronous code can keep using the context without it leaking into other requests
+sub _with_context ($self, $context) { return bless {%$self, context => $context}, ref $self }
 
 1;
 
@@ -72,7 +96,8 @@ L<MCP::Primitive> implements the following attributes.
 
 Cache scope advertised for results derived from this primitive, either C<public> for results shared by every caller,
 or C<private> for results a gateway may only cache per caller. Defaults to C<public>, and is forced to C<private>
-whenever L</"scopes"> is not empty.
+whenever L</"scopes"> is not empty. Lists do not depend on this value, they are C<private> if they can be different for
+every caller.
 
 =head2 cache_ttl
 
@@ -133,6 +158,12 @@ Human-readable name of this primitive for display purposes. Clients fall back to
 
 L<MCP::Primitive> inherits all methods from L<Mojo::Base> and implements the following new ones.
 
+=head2 cache_hints
+
+  my $hints = $primitive->cache_hints;
+
+The cache hints for results derived from this primitive, based on L</"cache_scope">, L</"cache_ttl">, and L</"scopes">.
+
 =head2 complete
 
   my $result = $primitive->complete($name, $value, $args, $context);
@@ -144,8 +175,8 @@ can be a promise or a direct value.
 
   my $context = $primitive->context;
 
-Returns the L<MCP::Server::Context> for the current request. Capture this before an async boundary to keep using
-its notification methods from later callbacks.
+Returns the L<MCP::Server::Context> for the current request. Every call gets its own copy of the primitive, so this
+keeps working in asynchronous code, but attributes changed by your code are gone after the call.
 
   # Get controller for requests using the HTTP transport
   my $c = $primitive->context->controller;

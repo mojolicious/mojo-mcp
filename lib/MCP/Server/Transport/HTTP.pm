@@ -1,32 +1,30 @@
 package MCP::Server::Transport::HTTP;
 use Mojo::Base 'MCP::Server::Transport', -signatures;
 
-use Crypt::Misc    qw(random_v4uuid);
 use List::Util     qw(first);
 use MCP::Constants qw(HEADER_MISMATCH META_PROTOCOL_VERSION);
+use MCP::Headers   qw(decode_header name_header param_headers param_matches);
+use MCP::Exception;
 use MCP::Server::Context;
 use MCP::Server::Legacy qw(legacy_request);
-use MCP::Server::Subscription;
 use Mojo::IOLoop;
 use Mojo::JSON   qw(to_json);
-use Mojo::Util   qw(b64_decode b64_encode decode dumper);
-use Scalar::Util qw(blessed looks_like_number weaken);
+use Mojo::Util   qw(dumper);
+use Scalar::Util qw(blessed);
 
 use constant DEBUG => $ENV{MCP_DEBUG} || 0;
 
-use constant NAMES => {'prompts/get' => 'name', 'resources/read' => 'uri', 'tools/call' => 'name'};
+use constant LOCAL_ORIGIN => qr!^https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\z!;
 
 has 'auth';
 has heartbeat => 30;
 has 'metadata_url';
 has 'origins';
-has streaming     => 0;
-has subscriptions => sub { {} };
+has streaming => 0;
+
+sub can_notify ($self) { $self->streaming ? 1 : 0 }
 
 sub handle_request ($self, $c) {
-  my $server = $self->server;
-  $server->log($c->app->log) unless $server->{log};
-
   return $c->render(json => {error => 'Origin not allowed'}, status => 403) unless $self->_check_origin($c);
 
   if (my $auth = $self->auth) {
@@ -38,44 +36,37 @@ sub handle_request ($self, $c) {
   return $c->render(json => {error => 'Method not allowed'}, status => 405);
 }
 
-sub notifications ($self) { $self->streaming ? 1 : 0 }
+sub prepare_request ($self, $request, $context) {
+  my $c = $context->controller;
 
-sub notify_all ($self, $method, $params = {}) {
-  return undef unless $self->streaming;
-  for my $subscription (values %{$self->subscriptions}) {
-    next unless $subscription->wants($method, $params);
-    _write($subscription->stream, $subscription->notification($method, $params));
-  }
-  return 1;
+  # Legacy
+  my $version = _header($c, 'MCP-Protocol-Version');
+  if (my $legacy = legacy_request($version, $request)) { return $context->legacy($legacy) }
+
+  _mismatch('Missing MCP-Protocol-Version header') unless defined $version;
+  my $expected = (($request->{params} // {})->{_meta} // {})->{+META_PROTOCOL_VERSION};
+  _mismatch('MCP-Protocol-Version header does not match the request body')
+    if defined $expected && $expected ne $version;
+
+  my $method = _header($c, 'Mcp-Method');
+  _mismatch('Missing Mcp-Method header')                         unless defined $method;
+  _mismatch('Mcp-Method header does not match the request body') unless $method eq $request->{method};
+
+  return                                                       unless defined(my $name = name_header($request));
+  _mismatch('Mcp-Name header does not match the request body') unless _value($c, 'Mcp-Name') eq $name;
 }
 
 sub validate_tool_call ($self, $tool, $args, $context) {
-  return undef if $context->legacy;
+  return if $context->legacy;
 
-  for my $param (@{$tool->header_params}) {
-    my $name   = "Mcp-Param-$param->{name}";
-    my $value  = _arg_value($args, $param->{path});
-    my $header = _header($context->controller, $name);
-
-    if (!defined $value) {
-      return "Unexpected $name header" if defined $header;
-      next;
+  my $c = $context->controller;
+  for my $param (@{param_headers($tool, $args)}) {
+    my $name = $param->{name};
+    if (defined $param->{value}) {
+      _mismatch("$name header does not match the request body") unless param_matches($param, _value($c, $name));
     }
-    return "Missing $name header"                         unless defined $header;
-    return "Invalid $name header"                         unless defined($header = _decode_header($header));
-    return "$name header does not match the request body" unless _match_value($param->{type}, $header, $value);
+    elsif (defined _header($c, $name)) { _mismatch("Unexpected $name header") }
   }
-
-  return undef;
-}
-
-sub _arg_value ($args, $path) {
-  my $value = $args;
-  for my $key (@$path) {
-    return undef unless ref $value eq 'HASH';
-    $value = $value->{$key};
-  }
-  return $value;
 }
 
 sub _challenge_header ($self, %extra) {
@@ -86,42 +77,11 @@ sub _challenge_header ($self, %extra) {
   return 'Bearer' . (@parts ? ' ' . join(', ', @parts) : '');
 }
 
-sub _check_headers ($self, $c, $data) {
-  my $params = $data->{params} // {};
-
-  my $version = _header($c, 'MCP-Protocol-Version');
-  return 'Missing MCP-Protocol-Version header' unless defined $version;
-  my $expected = ($params->{_meta} // {})->{+META_PROTOCOL_VERSION};
-  return 'MCP-Protocol-Version header does not match the request body' if defined $expected && $expected ne $version;
-
-  my $method = $data->{method} // '';
-  my $sent   = _header($c, 'Mcp-Method');
-  return 'Missing Mcp-Method header'                         unless defined $sent;
-  return 'Mcp-Method header does not match the request body' unless $sent eq $method;
-
-  if (my $key = NAMES->{$method}) {
-    my $name = _header($c, 'Mcp-Name');
-    return 'Missing Mcp-Name header'                         unless defined $name;
-    return 'Invalid Mcp-Name header'                         unless defined($name = _decode_header($name));
-    return 'Mcp-Name header does not match the request body' unless $name eq ($params->{$key} // '');
-  }
-
-  return undef;
-}
-
 sub _check_origin ($self, $c) {
   return 1 unless defined(my $origin = $c->req->headers->origin);
-  return 1 unless my $origins = $self->origins;
+  return $origin =~ LOCAL_ORIGIN unless my $origins = $self->origins;
   return $origins->($c, $origin) ? 1 : 0 if ref $origins eq 'CODE';
   return first { $_ eq $origin } @$origins;
-}
-
-sub _decode_header ($value) {
-  return $value =~ /^[\t\x20-\x7e]*\z/ ? $value : undef unless $value =~ /^=\?base64\?(.*)\?=\z/s;
-
-  # The decoder ignores invalid characters and missing padding
-  my $bytes = b64_decode(my $encoded = $1);
-  return b64_encode($bytes, '') eq $encoded ? decode('UTF-8', $bytes) : undef;
 }
 
 sub _finish ($c, $context, $response) {
@@ -142,32 +102,14 @@ sub _handle ($self, $data, $context) {
 }
 
 sub _handle_post ($self, $c) {
-  my $data = $c->req->json;
-  return $c->render(json => {error => 'Invalid JSON'}, status => 400) unless ref $data eq 'HASH';
-
-  # Legacy
-  my $legacy = legacy_request(_header($c, 'MCP-Protocol-Version'), $data);
-
-  if (!$legacy && defined(my $id = $data->{id})) {
-    if (my $message = $self->_check_headers($c, $data)) {
-      my $error = {code => HEADER_MISMATCH, message => $message};
-      return $c->render(json => {jsonrpc => '2.0', id => $id, error => $error}, status => 400);
-    }
-  }
-
-  return $self->_handle_request($c, $data, $legacy);
-}
-
-sub _handle_request ($self, $c, $data, $legacy = undef) {
   my $info    = $c->stash('mcp.auth') // {};
   my $context = MCP::Server::Context->new(
     controller => $c,
-    legacy     => $legacy,
     principal  => $info->{principal},
     scopes     => $self->_scopes($c),
     transport  => $self
   );
-  return $c->render(data => '', status => 202) unless defined(my $result = $self->_handle($data, $context));
+  return $c->render(data => '', status => 202) unless defined(my $result = $self->_handle($c->req->json, $context));
 
   # Subscription
   return $self->_handle_subscription($c, $result) if blessed($result) && $result->isa('MCP::Server::Subscription');
@@ -192,20 +134,21 @@ sub _handle_request ($self, $c, $data, $legacy = undef) {
 }
 
 sub _handle_subscription ($self, $c, $subscription) {
-  my $id = random_v4uuid;
-  $self->subscriptions->{$id} = $subscription->stream($c);
-  _write(_open_stream($c), $subscription->acknowledgement);
+  my $server = $self->server;
+  _open_stream($c);
+  $server->add_subscription($subscription->stream(sub ($message) {
+    _write($c, $message);
+  }));
 
   my $heartbeat_id;
   if (my $interval = $self->heartbeat) {
     $heartbeat_id = Mojo::IOLoop->recurring($interval => sub { $c->write_sse({comment => 'keepalive'}) });
   }
 
-  weaken(my $self_weak = $self);
   return $c->on(
     finish => sub {
-      Mojo::IOLoop->remove($heartbeat_id)     if $heartbeat_id;
-      delete $self_weak->subscriptions->{$id} if $self_weak;
+      Mojo::IOLoop->remove($heartbeat_id) if $heartbeat_id;
+      $server->remove_subscription($subscription->stream(undef));
     }
   );
 }
@@ -217,11 +160,7 @@ sub _header ($c, $name) {
   return defined $value ? $value =~ s/[ \t]+\z//r : undef;
 }
 
-sub _match_value ($type, $header, $value) {
-  return looks_like_number($header) && looks_like_number($value) && $header == $value if $type eq 'integer';
-  return $header eq ($value ? 'true' : 'false')                                       if $type eq 'boolean';
-  return $header eq "$value";
-}
+sub _mismatch ($message) { MCP::Exception->throw_error(HEADER_MISMATCH, $message, status => 400) }
 
 sub _open_stream ($c) {
   return $c if $c->stash->{'mcp.stream'}++;
@@ -258,6 +197,11 @@ sub _stream ($self, $c, $context) {
 sub _unauthorized ($self, $c) {
   $c->res->headers->header('WWW-Authenticate' => $self->_challenge_header);
   return $c->render(json => {error => 'Unauthorized'}, status => 401);
+}
+
+sub _value ($c, $name) {
+  _mismatch("Missing $name header") unless defined(my $header = _header($c, $name));
+  return decode_header($header) // _mismatch("Invalid $name header");
 }
 
 sub _write ($c, $message) { return $c->write_sse({text => to_json($message)}) }
@@ -336,8 +280,12 @@ authorization server. Use an absolute URL so remote clients can fetch it. See L<
 
 Origins allowed to make browser requests, as an array reference of exact matches or a callback returning true for
 an acceptable origin. Requests carrying an C<Origin> header that is not allowed are rejected with status C<403>,
-which protects against DNS rebinding attacks on servers bound to localhost. Defaults to C<undef>, which accepts
-every origin.
+which protects against DNS rebinding attacks on servers bound to localhost. Defaults to C<undef>, which accepts only
+C<localhost>, C<127.0.0.1> and C<[::1]>, with any port. Requests without an C<Origin> header do not come from a web page
+on another site, and are always accepted.
+
+  # Accept every origin (only for public servers that would answer anybody anyway)
+  $http->origins(sub ($c, $origin) {1});
 
 =head2 streaming
 
@@ -349,17 +297,16 @@ ask for. Defaults to false. When enabled, the transport tracks every open stream
 advertises the C<listChanged> capabilities in C<server/discover>. Progress and log notifications do not depend on
 this, since they are delivered on the response stream of the request they belong to.
 
-=head2 subscriptions
-
-  my $subscriptions = $http->subscriptions;
-  $http             = $http->subscriptions({});
-
-Per-process registry of active L<MCP::Server::Subscription> objects. Only used when L</"streaming"> is enabled.
-
 =head1 METHODS
 
 L<MCP::Server::Transport::HTTP> inherits all methods from L<MCP::Server::Transport> and implements the following new
 ones.
+
+=head2 can_notify
+
+  my $bool = $http->can_notify;
+
+Returns true if L</"streaming"> is enabled.
 
 =head2 handle_request
 
@@ -367,26 +314,17 @@ ones.
 
 Handles an incoming HTTP request.
 
-=head2 notifications
+=head2 prepare_request
 
-  my $bool = $http->notifications;
+  $http->prepare_request($request, $context);
 
-True when L</"streaming"> is enabled, false otherwise.
-
-=head2 notify_all
-
-  my $bool = $http->notify_all($method);
-  my $bool = $http->notify_all($method, {foo => 'bar'});
-
-Send a JSON-RPC notification to every subscription that asked for it. Returns true on success, or C<undef> when
-L</"streaming"> is disabled.
+Throws an L<MCP::Exception> if the routing headers of the request do not match the JSON-RPC body.
 
 =head2 validate_tool_call
 
-  my $message = $http->validate_tool_call($tool, $args, $context);
+  $http->validate_tool_call($tool, $args, $context);
 
-Returns an error message if the C<Mcp-Param-*> headers of the request do not match the arguments, or C<undef> if they
-do.
+Throws an L<MCP::Exception> if the C<Mcp-Param-*> headers of the request do not match the arguments.
 
 =head1 SEE ALSO
 

@@ -3,16 +3,15 @@ use Mojo::Base 'MCP::Primitive', -signatures;
 
 use Carp qw(croak);
 use JSON::Schema::Tiny;
-use List::Util   qw(sum0);
-use Mojo::JSON   qw(false to_json true);
-use Mojo::Util   qw(b64_encode);
-use Scalar::Util qw(blessed);
+use List::Util qw(sum0);
+use Mojo::JSON qw(false to_json true);
+use Mojo::Util qw(b64_encode);
 
-use constant DIALECTS => {
-  'http://json-schema.org/draft-07/schema#'      => 'draft7',
-  'https://json-schema.org/draft/2019-09/schema' => 'draft2019-09',
-  'https://json-schema.org/draft/2020-12/schema' => 'draft2020-12'
-};
+use constant DIALECTS => (
+  'http://json-schema.org/draft-07/schema#',
+  'https://json-schema.org/draft/2019-09/schema',
+  'https://json-schema.org/draft/2020-12/schema'
+);
 
 has annotations      => sub { {} };
 has code             => sub { die 'Tool code not implemented' };
@@ -23,45 +22,40 @@ has name             => 'tool';
 has 'output_schema';
 
 sub audio_result ($self, $audio, $options = {}, $is_error = 0) {
-  return {
-    content => [{type => 'audio', data => b64_encode($audio, ''), mimeType => $options->{mime_type} // 'audio/wav'}],
-    isError => $is_error ? true : false
-  };
+  my $mime_type = $options->{mime_type} // 'audio/wav';
+  return _result({type => 'audio', data => b64_encode($audio, ''), mimeType => $mime_type}, $is_error);
 }
 
-sub call ($self, $args, $context) {
-  local $self->{context} = $context;
-  my $result = $self->code->($self, $args);
-  return $result->then(sub { $self->_type_check($_[0]) }) if blessed($result) && $result->isa('Mojo::Promise');
-  return $self->_type_check($result);
+sub call ($self, $args, $context) { return $self->_call($context, $args) }
+
+sub entry ($self) {
+  my $info = {name => $self->name, description => $self->description, inputSchema => $self->input_schema};
+  if (my $output_schema = $self->output_schema) { $info->{outputSchema} = $output_schema }
+  return $self->_entry($info, annotations => $self->annotations);
 }
 
 sub header_params ($self) { return $self->{header_params} //= _header_params($self->input_schema) }
 
 sub image_result ($self, $image, $options = {}, $is_error = 0) {
-  return {
-    content => [{
-      type        => 'image',
-      data        => b64_encode($image, ''),
-      mimeType    => $options->{mime_type}   // 'image/png',
-      annotations => $options->{annotations} // {}
-    }],
-    isError => $is_error ? true : false
+  my $content = {
+    type        => 'image',
+    data        => b64_encode($image, ''),
+    mimeType    => $options->{mime_type}   // 'image/png',
+    annotations => $options->{annotations} // {}
   };
+  return _result($content, $is_error);
 }
 
 sub resource_link_result ($self, $uri, $options = {}, $is_error = 0) {
-  return {
-    content => [{
-      type        => 'resource_link',
-      uri         => $uri,
-      name        => $options->{name}        // '',
-      description => $options->{description} // '',
-      mimeType    => $options->{mime_type}   // 'text/plain',
-      annotations => $options->{annotations} // {}
-    }],
-    isError => $is_error ? true : false
+  my $content = {
+    type        => 'resource_link',
+    uri         => $uri,
+    name        => $options->{name}        // '',
+    description => $options->{description} // '',
+    mimeType    => $options->{mime_type}   // 'text/plain',
+    annotations => $options->{annotations} // {}
   };
+  return _result($content, $is_error);
 }
 
 sub structured_result ($self, $data, $is_error = 0) {
@@ -73,7 +67,7 @@ sub structured_result ($self, $data, $is_error = 0) {
 }
 
 sub text_result ($self, $text, $is_error = 0) {
-  return {content => [{type => 'text', text => "$text"}], isError => $is_error ? true : false};
+  return _result({type => 'text', text => "$text"}, $is_error);
 }
 
 sub validate_header_params ($self) {
@@ -131,6 +125,8 @@ sub _header_type ($type) {
   return @types == 1 ? $types[0] : '';
 }
 
+sub _result ($content, $is_error) { return {content => [$content], isError => $is_error ? true : false} }
+
 sub _type_check ($self, $result) {
   return $result if ref $result eq 'HASH' && (exists $result->{content} || exists $result->{resultType});
   return $self->text_result($result);
@@ -139,7 +135,7 @@ sub _type_check ($self, $result) {
 sub _validator ($self, $schema) {
   my %options = (boolean_result => 1, max_depth => $self->max_schema_depth);
   if (my $dialect = ref $schema eq 'HASH' ? $schema->{'$schema'} : undef) {
-    croak qq{Unsupported JSON Schema dialect "$dialect"} unless DIALECTS->{$dialect};
+    croak qq{Unsupported JSON Schema dialect "$dialect"} unless grep { $_ eq $dialect } DIALECTS;
   }
   else { $options{specification_version} = 'draft2020-12' }
   return JSON::Schema::Tiny->new(%options);
@@ -251,6 +247,12 @@ Specifies the MIME type of the audio, defaults to C<audio/wav>.
   my $result = $tool->call($args, $context);
 
 Calls the tool with the given arguments and context, returning a result. The result can be a promise or a direct value.
+
+=head2 entry
+
+  my $entry = $tool->entry;
+
+The entry for this tool in the C<tools/list> result.
 
 =head2 header_params
 

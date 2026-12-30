@@ -4,9 +4,11 @@ use Mojo::Base 'Mojo::EventEmitter', -signatures;
 use Carp             qw(croak);
 use Crypt::Mac::HMAC qw(hmac);
 use Crypt::Misc      qw(slow_eq);
-use Mojo::Exception  qw(raise);
-use Mojo::JSON       qw(decode_json encode_json);
-use Mojo::Util       qw(b64_decode b64_encode);
+use MCP::Constants   qw(INVALID_PARAMS);
+use MCP::Exception;
+use MCP::Server::Transport;
+use Mojo::JSON qw(decode_json encode_json);
+use Mojo::Util qw(b64_decode b64_encode);
 
 use constant LEVELS =>
   {debug => 0, info => 1, notice => 2, warning => 3, error => 4, critical => 5, alert => 6, emergency => 7};
@@ -15,7 +17,8 @@ has buffer => sub { [] };
 has [qw(client_capabilities client_info controller input_responses insufficient_scope legacy log_level principal)];
 has [qw(progress_token protocol_version raw_request_state scopes state_binding state_secret)];
 has state_timeout => 300;
-has [qw(status stream transport)];
+has [qw(status stream)];
+has transport => sub { MCP::Server::Transport->new };
 
 sub cancel ($self) {
   return $self if $self->{cancelled}++;
@@ -37,6 +40,33 @@ sub has_scope ($self, @needed) {
 }
 
 sub is_cancelled ($self) { $self->{cancelled} ? 1 : 0 }
+
+sub missing_capabilities ($self, $requests) {
+  my $declared = $self->client_capabilities // {};
+  $declared = {map { $_ => $declared->{$_} } grep { ref $declared->{$_} eq 'HASH' } keys %$declared};
+
+  my $missing = {};
+  for my $request (values %$requests) {
+    my $method = $request->{method} // '';
+    my $params = $request->{params} // {};
+
+    if ($method eq 'elicitation/create') {
+      my $mode      = $params->{mode} // 'form';
+      my $supported = $declared->{elicitation};
+
+      # No modes at all is the same as only form mode
+      next if $supported && ($supported->{$mode} || ($mode eq 'form' && !$supported->{url}));
+      $missing->{elicitation}{$mode} = {};
+    }
+    elsif ($method eq 'roots/list') { $missing->{roots} = {} unless $declared->{roots} }
+    elsif ($method eq 'sampling/createMessage') {
+      my $supported = $declared->{sampling};
+      $missing->{sampling} //= {} unless $supported;
+      $missing->{sampling}{tools} = {} if ($params->{tools} || $params->{toolChoice}) && !($supported // {})->{tools};
+    }
+  }
+  return $missing;
+}
 
 sub notify ($self, $method, $params = {}) {
   return undef if $self->is_cancelled;
@@ -63,7 +93,7 @@ sub notify_progress ($self, $progress, $total = undef, $message = undef) {
 sub request_state ($self) {
   return undef unless defined $self->raw_request_state;
   $self->{request_state} //= $self->_unseal;
-  return $self->{request_state} // raise 'MCP::Exception::RequestState', 'Invalid or expired request state';
+  return $self->{request_state} // MCP::Exception->throw_error(INVALID_PARAMS, 'Invalid or expired request state');
 }
 
 sub seal_state ($self, $state) {
@@ -276,7 +306,7 @@ notification that belongs to it. Notifications sent before that are queued up in
   my $transport = $context->transport;
   $context      = $context->transport(MCP::Server::Transport::HTTP->new);
 
-The transport handling the current request.
+The transport handling the current request, defaults to an L<MCP::Server::Transport> object without any special abilities.
 
 =head1 METHODS
 
@@ -308,6 +338,13 @@ Returns true if every given scope is present in L</"scopes">, or if L</"scopes">
 
 Returns true if the current request has been cancelled, for operations that cannot subscribe to the
 L</"cancelled"> event and have to poll instead.
+
+=head2 missing_capabilities
+
+  my $missing = $context->missing_capabilities({confirm => {method => 'elicitation/create', params => {}}});
+
+The capabilities a client would need to answer these input requests, but did not declare in L</"client_capabilities">, as
+a hash reference that is empty if there are none. See also L<MCP::Primitive/"input_required">.
 
 =head2 notify
 

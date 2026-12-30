@@ -1,9 +1,8 @@
 package MCP::ResourceTemplate;
 use Mojo::Base 'MCP::Primitive', -signatures;
 
-use Carp qw(croak);
 use MCP::Resource;
-use Mojo::Util qw(decode encode url_unescape);
+use MCP::URITemplate;
 
 has annotations => sub { {} };
 has code        => sub { die 'Resource template code not implemented' };
@@ -12,20 +11,19 @@ has 'mime_type';
 has name         => 'resource_template';
 has uri_template => 'file:///{path}';
 
-sub match ($self, $uri) {
-  my $pattern = $self->{pattern} //= _pattern($self->uri_template);
-  return undef unless my @values = $uri =~ $pattern->{regex};
+sub entry ($self) {
+  my $info = {uriTemplate => $self->uri_template, name => $self->name, description => $self->description};
+  return $self->_entry($info, annotations => $self->annotations, mimeType => $self->mime_type);
+}
 
-  my %args;
-  for my $name (@{$pattern->{names}}) {
-    return undef unless defined($args{$name} = decode 'UTF-8', url_unescape(encode 'UTF-8', shift @values));
-  }
+sub match ($self, $uri) {
+  return undef unless my $args = $self->_pattern->match($uri);
 
   my $code = $self->code;
   return MCP::Resource->new(
     cache_scope => $self->cache_scope,
     cache_ttl   => $self->cache_ttl,
-    code        => sub ($resource) { $resource->$code(\%args) },
+    code        => sub ($resource) { $resource->$code($args) },
     description => $self->description,
     mime_type   => $self->mime_type // 'text/plain',
     name        => $self->name,
@@ -34,19 +32,15 @@ sub match ($self, $uri) {
   );
 }
 
-sub _pattern ($template) {
-  my ($regex, @names) = ('');
-  for my $part (split /(\{[^}]*\})/, $template) {
-    if ($part !~ /^\{/) {
-      $regex .= quotemeta $part;
-      next;
-    }
-    croak qq{Unsupported URI template expression "$part"} unless $part =~ /^\{(\+?)([\w.]+)\}\z/;
-    push @names, $2;
-    $regex .= $1 ? '(.+)' : '([^/?#]+)';
-  }
-  return {names => \@names, regex => qr/^$regex\z/s};
+sub new ($class, @args) {
+  my $self = $class->SUPER::new(@args);
+
+  # Unsupported templates should be noticed right away, and not by the first client
+  $self->_pattern;
+  return $self;
 }
+
+sub _pattern ($self) { return $self->{patterns}{$self->uri_template} //= MCP::URITemplate->new($self->uri_template) }
 
 1;
 
@@ -120,19 +114,31 @@ Name of the template.
   my $uri_template = $template->uri_template;
   $template        = $template->uri_template('file:///{+path}');
 
-URI template according to L<RFC 6570|https://tools.ietf.org/html/rfc6570>. Supported are the expressions C<{name}>,
-which matches everything except for the characters C</>, C<?>, and C<#>, and C<{+name}>, which matches those too. Any
-other expression is an error.
+URI template, see L<MCP::URITemplate> for the supported expressions.
 
 =head1 METHODS
 
 L<MCP::ResourceTemplate> inherits all methods from L<MCP::Primitive> and implements the following new ones.
+
+=head2 entry
+
+  my $entry = $template->entry;
+
+The entry for this template in the C<resources/templates/list> result.
 
 =head2 match
 
   my $resource = $template->match('file:///path/to/resource.txt');
 
 Returns a new L<MCP::Resource> object for the given URI, or C<undef> if it does not match L</"uri_template">.
+
+=head2 new
+
+  my $template = MCP::ResourceTemplate->new;
+  my $template = MCP::ResourceTemplate->new(uri_template => 'file:///{path}');
+  my $template = MCP::ResourceTemplate->new({uri_template => 'file:///{path}'});
+
+Construct a new L<MCP::ResourceTemplate> object, and check that L</"uri_template"> is supported.
 
 =head1 SEE ALSO
 

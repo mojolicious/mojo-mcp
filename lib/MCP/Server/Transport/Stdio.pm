@@ -3,74 +3,89 @@ use Mojo::Base 'MCP::Server::Transport', -signatures;
 
 use MCP::Server::Context;
 use MCP::Server::Legacy qw(legacy_request);
-use MCP::Server::Subscription;
-use Mojo::JSON   qw(decode_json encode_json);
+use Mojo::IOLoop;
+use Mojo::JSON qw(decode_json encode_json);
+use Mojo::Promise;
 use Scalar::Util qw(blessed);
 
-has subscriptions => sub { {} };
+# Only sockets can be watched for new input on Windows
+use constant CAN_WATCH => $^O ne 'MSWin32';
+
+sub can_notify ($self) {1}
+
+sub handle_notification ($self, $notification, $context) {
+  return unless $notification->{method} eq 'notifications/cancelled';
+  return unless defined(my $id = ($notification->{params} // {})->{requestId});
+  if (my $subscription = delete $self->{subscriptions}{$id}) { $self->server->remove_subscription($subscription) }
+  if (my $pending      = delete $self->{pending}{$id})       { $pending->{context}->cancel }
+}
 
 sub handle_requests ($self) {
-  my $server = $self->server;
-
   binmode STDIN,  ':raw';
   binmode STDOUT, ':raw';
   STDOUT->autoflush(1);
 
   my $buffer = '';
-  my $legacy = undef;
   while (defined(my $input = _read_line(\$buffer))) {
     next if $input eq '';
     my $request = eval { decode_json($input) };
-    next if $self->_cancel($request);
-
-    # Legacy
-    $legacy ||= legacy_request(undef, ref $request eq 'HASH' ? $request : {});
-
-    my $context = MCP::Server::Context->new(legacy => $legacy, stream => \&_print_response, transport => $self);
-    next unless my $response = $server->handle($request, $context);
-
-    if    (blessed($response) && $response->isa('MCP::Server::Subscription')) { $self->_subscribe($response) }
-    elsif (blessed($response) && $response->isa('Mojo::Promise')) {
-      $response->then(sub { _print_response($_[0]) unless $context->is_cancelled })->wait;
-    }
-    else { _print_response($response) }
+    $self->_handle_request($request);
   }
+
+  # No more requests, but there might still be results to deliver
+  my @promises = map { $_->{promise} } values %{$self->{pending}};
+  Mojo::Promise->all_settled(@promises)->wait if @promises;
 }
 
-sub notify_all ($self, $method, $params = {}) {
-  for my $subscription (values %{$self->subscriptions}) {
-    next unless $subscription->wants($method, $params);
-    _print_response($subscription->notification($method, $params));
-  }
-  return 1;
+sub prepare_request ($self, $request, $context) {
+
+  # Legacy, the handshake decides the version for everything after it
+  my $legacy = legacy_request($self->{handshake}, $request);
+  $self->{handshake} = $legacy if $request->{method} eq 'initialize';
+  $context->legacy($legacy);
 }
 
-sub _cancel ($self, $request) {
-  return 0 unless ref $request eq 'HASH';
-  return 0 unless ($request->{method} // '') eq 'notifications/cancelled';
-  my $id = ($request->{params} // {})->{requestId};
-  delete $self->subscriptions->{$id} if defined $id;
-  return 1;
+sub _handle_promise ($self, $id, $context, $promise) {
+  $promise = $promise->then(sub ($response) {
+    return if $context->is_cancelled;
+    delete $self->{pending}{$id};
+    _print_response($response);
+  });
+  $self->{pending}{$id} = {context => $context, promise => $promise};
+  $promise->wait unless CAN_WATCH;
+}
+
+sub _handle_request ($self, $request) {
+  my $server  = $self->server;
+  my $context = MCP::Server::Context->new(stream => \&_print_response, transport => $self);
+  return unless my $response = $server->handle($request, $context);
+  return _print_response($response) unless blessed $response;
+
+  my $id = $request->{id};
+  return $self->_handle_promise($id, $context, $response) if $response->isa('Mojo::Promise');
+  $server->add_subscription($self->{subscriptions}{$id} = $response->stream(\&_print_response));
 }
 
 sub _print_response ($response) { print encode_json($response) . "\n" }
 
 sub _read_line ($buffer) {
-  while (index($$buffer, "\n") < 0) {
-    last unless sysread STDIN, my $chunk, 131072;
-    $$buffer .= $chunk;
-  }
-  return undef if $$buffer eq '';
+  my $eof;
+  my $read = sub {
+    my $size = sysread STDIN, $$buffer, 131072, length $$buffer;
+    $eof = 1 if defined $size ? $size == 0 : !$!{EINTR};
+  };
+
+  # Requests are not handled from inside the event loop, so tools can still start it to wait for something
+  my $reactor = Mojo::IOLoop->singleton->reactor;
+  $reactor->io(\*STDIN, $read)->watch(\*STDIN, 1, 0) if CAN_WATCH;
+  until ($eof || index($$buffer, "\n") >= 0) { CAN_WATCH ? $reactor->one_tick : $read->() }
+  $reactor->remove(\*STDIN) if CAN_WATCH;
+  return undef              if $$buffer eq '';
 
   my $pos  = index($$buffer, "\n");
   my $line = $pos < 0 ? substr($$buffer, 0, length($$buffer), '') : substr($$buffer, 0, $pos + 1, '');
   $line =~ s/\r?\n?$//;
   return $line;
-}
-
-sub _subscribe ($self, $subscription) {
-  $self->subscriptions->{$subscription->id} = $subscription;
-  return _print_response($subscription->acknowledgement);
 }
 
 1;
@@ -96,26 +111,27 @@ debugging tasks.
 All messages share the one channel, so a C<subscriptions/listen> request is answered with an acknowledgement
 notification and then left open, with its JSON-RPC response withheld until the client cancels it.
 
-Requests are processed strictly in order, so a C<notifications/cancelled> notification cannot be read while the
-request it refers to is still in flight; it can only cancel a subscription. Use L<MCP::Server::Transport::HTTP> for
-workloads where cancelling a running tool matters.
-
-=head1 ATTRIBUTES
-
-L<MCP::Server::Transport::Stdio> inherits all attributes from L<MCP::Server::Transport> and implements the following
-new ones.
-
-=head2 subscriptions
-
-  my $subscriptions = $stdio->subscriptions;
-  $stdio            = $stdio->subscriptions({});
-
-Registry of active L<MCP::Server::Subscription> objects, keyed by the id of the request that opened them.
+While a primitive that returned a L<Mojo::Promise> is waiting for a result, other requests are handled, so responses can
+be in a different order than the requests, and a C<notifications/cancelled> notification can cancel it. Everything else
+blocks until it is done, and cannot be cancelled. On Windows, promises block too, because there is no way to wait for
+them and for input at the same time.
 
 =head1 METHODS
 
 L<MCP::Server::Transport::Stdio> inherits all methods from L<MCP::Server::Transport> and implements the following new
 ones.
+
+=head2 can_notify
+
+  my $bool = $stdio->can_notify;
+
+Always returns true.
+
+=head2 handle_notification
+
+  $stdio->handle_notification($notification, $context);
+
+Cancels requests and subscriptions for C<notifications/cancelled>.
 
 =head2 handle_requests
 
@@ -123,13 +139,11 @@ ones.
 
 Reads requests from standard input and prints responses to standard output.
 
-=head2 notify_all
+=head2 prepare_request
 
-  my $bool = $stdio->notify_all($method);
-  my $bool = $stdio->notify_all($method, {foo => 'bar'});
+  $stdio->prepare_request($request, $context);
 
-Send a JSON-RPC notification to standard output, once for every subscription in L</"subscriptions"> that asked for
-it.
+Recognizes clients using a previous protocol version, see L<MCP::Server::Legacy>.
 
 =head1 SEE ALSO
 

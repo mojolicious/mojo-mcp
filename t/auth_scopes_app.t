@@ -5,8 +5,10 @@ use Test::More;
 use Mojolicious::Lite;
 use Test::Mojo;
 use MCP::Client;
-use MCP::Constants qw(META_CLIENT_CAPABILITIES META_PROTOCOL_VERSION PROTOCOL_VERSION);
 use MCP::Server;
+use Mojo::File qw(curfile);
+use lib curfile->dirname->child('lib')->to_string;
+use MCPHTTPTest qw(http_request);
 
 my $server = MCP::Server->new;
 
@@ -81,8 +83,9 @@ get '/.well-known/oauth-protected-resource' => sub ($c) {
 
 # Fake token validation, replace with real OAuth access token verification in production
 my $tokens = {
-  ro    => {scopes => ['mcp:read'], role => 'user'},
+  ro    => {scopes => ['mcp:read'],                                      role => 'user'},
   rw    => {scopes => ['mcp:read', 'mcp:write', 'mcp:something.custom'], role => 'user'},
+  none  => {role   => 'user'},
   admin => {scopes => ['mcp:read', 'mcp:write', 'mcp:something.custom'], role => 'admin'}
 };
 my $metadata_url = 'http://example.com/.well-known/oauth-protected-resource';
@@ -147,6 +150,17 @@ subtest 'Read-only token' => sub {
   };
 };
 
+subtest 'Token without scopes' => sub {
+  my $client = MCP::Client->new(
+    ua      => $t->ua,
+    url     => $t->ua->server->url->path('/mcp'),
+    headers => {Authorization => 'Bearer none'}
+  );
+  is_deeply $client->list_tools->{tools}, [], 'no tools';
+  eval { $client->call_tool('read_tool') };
+  like $@, qr/Error -32003: Insufficient scope/, 'read tool denied';
+};
+
 subtest 'Read-write token' => sub {
   my $client = MCP::Client->new(ua => $t->ua, url => $t->ua->server->url->path('/mcp'),
     headers => {Authorization => 'Bearer rw'});
@@ -198,23 +212,13 @@ subtest 'Admin token' => sub {
 };
 
 subtest 'Insufficient scope challenge' => sub {
-  my $meta = {META_CLIENT_CAPABILITIES() => {}, META_PROTOCOL_VERSION() => PROTOCOL_VERSION};
-  my $call = {
-    jsonrpc => '2.0',
-    id      => 1,
-    method  => 'tools/call',
-    params  => {name => 'write_tool', arguments => {}, _meta => $meta}
-  };
-  my $headers = {
-    Authorization          => 'Bearer ro',
-    'MCP-Protocol-Version' => PROTOCOL_VERSION,
-    'Mcp-Method'           => 'tools/call',
-    'Mcp-Name'             => 'write_tool'
-  };
+  my ($headers, $call) = http_request('tools/call', {name => 'write_tool'});
+  $headers->{Authorization} = 'Bearer ro';
   $t->post_ok('/mcp' => $headers => json => $call)
     ->status_is(403)
     ->header_like('WWW-Authenticate' => qr/error="insufficient_scope"/)
-    ->header_like('WWW-Authenticate' => qr/scope="mcp:write"/);
+    ->header_like('WWW-Authenticate' => qr/scope="mcp:write"/)
+    ->header_like('WWW-Authenticate' => qr/resource_metadata="\Q$metadata_url\E"/);
 };
 
 done_testing;

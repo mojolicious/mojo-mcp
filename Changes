@@ -1,18 +1,33 @@
 
 0.16  UNRELEASED
-  - Tool arguments that do not match the input schema are now reported as a tool execution error with isError set,
-    as the specification requires, instead of an INVALID_PARAMS error, so the model can correct them. Arguments
-    that are not an object are still answered with INVALID_PARAMS.
-  - Input requests the client did not declare a capability for are now answered with a MISSING_CLIENT_CAPABILITY
-    error, as the specification requires. This is a breaking change for clients that do not declare the elicitation,
-    roots, or sampling capability, but relied on receiving such requests anyway.
+  - Tool arguments that do not match the input schema are now reported as a tool execution error with isError set, as
+    the specification requires, instead of an INVALID_PARAMS error, so the model can correct them. Arguments that are
+    not an object are still answered with INVALID_PARAMS.
+  - Input requests the client did not declare a capability for are now answered with a MISSING_CLIENT_CAPABILITY error,
+    as the specification requires. This is a breaking change for clients that do not declare the elicitation, roots, or
+    sampling capability, but relied on receiving such requests anyway.
   - Request state that was tampered with, has expired, or belongs to a different primitive or principal is now answered
     with an INVALID_PARAMS error, as the specification requires. This is a breaking change for code that relied on
     request_state returning undef in those cases to ask again.
-  - Added support for the Mcp-Param-* headers declared with x-mcp-header to MCP::Client. Tools with invalid
-    annotations are now left out of the list_tools result.
-  - Added support for resource templates, with a new MCP::ResourceTemplate class, resource_template method,
-    resource_templates attribute and event in MCP::Server, and a list_resource_templates method in MCP::Client.
+  - Requests with an Origin header are now only accepted from localhost, unless origins has been set in
+    MCP::Server::Transport::HTTP, as the specification requires. This is a breaking change for servers used by web
+    pages from other origins, which have to be listed now.
+  - Tools, prompts, and resources are now called with a copy of the object, so the context stays available in
+    asynchronous code. This is a breaking change for code that stores values in the object for the next call.
+  - Subscriptions are now managed by MCP::Server instead of the transports. This is a breaking change for code using
+    the transport attribute of MCP::Server, or the notifications, notify_all, and subscriptions methods of transports.
+  - The stream attribute of MCP::Server::Subscription is now a callback instead of a controller. This is a breaking
+    change for custom transports.
+  - The notify_list_changed method of MCP::Server now returns the number of notified clients. This is a breaking
+    change.
+  - The listen method of MCP::Client now throws an exception if the request fails. This is a breaking change.
+  - Invalid JSON is now answered with a JSON-RPC error over HTTP too, and errors no longer have an id if there is none,
+    as the specification requires. This is a breaking change.
+  - Added support for the Mcp-Param-* headers declared with x-mcp-header to MCP::Client. Tools with invalid annotations
+    are now left out of the list_tools result.
+  - Added support for resource templates, with new MCP::ResourceTemplate and MCP::URITemplate classes, a
+    resource_template method, resource_templates attribute and event in MCP::Server, and a list_resource_templates
+    method in MCP::Client. All URI template expressions up to level 3 of RFC 6570 are supported.
   - Added support for argument completion in prompts and resource templates, with a completions attribute and complete
     method in MCP::Primitive, and a complete method in MCP::Client.
   - Added support for resource update notifications, with a notify_resource_updated method in MCP::Server.
@@ -23,16 +38,35 @@
   - Added annotations and size attributes to MCP::Resource.
   - Added extensions attribute to MCP::Server.
   - Added a validate_header_params method to MCP::Tool.
-  - Added a validate_tool_call method to MCP::Server::Transport.
+  - Added an MCP::Exception class, which can be thrown to answer a request with a specific JSON-RPC error.
+  - Added an MCP::Headers module with the format of the Mcp-Name and Mcp-Param-* headers.
+  - Added add_subscription and remove_subscription methods, and a subscriptions attribute to MCP::Server.
+  - Added filter_resources and notify methods to MCP::Server::Subscription.
+  - Added a missing_capabilities method to MCP::Server::Context.
+  - Added a cache_hints method to MCP::Primitive, and entry methods to MCP::Prompt, MCP::Resource,
+    MCP::ResourceTemplate, and MCP::Tool.
+  - Added can_notify, handle_notification, prepare_request, and validate_tool_call methods to MCP::Server::Transport.
   - Resources that return undef are now answered with an INVALID_PARAMS error, instead of a result without content.
+  - Improved MCP::Server::Transport::Stdio to handle other requests while a promise is pending, so asynchronous tools
+    can be cancelled. Not available on Windows.
+  - Fixed a bug where malformed requests resulted in an exception instead of an INVALID_REQUEST or INVALID_PARAMS
+    error.
+  - Fixed a bug where primitives added only by an event were missing from the server capabilities.
+  - Fixed a bug where calling to_action more than once disabled notifications for all but the last action.
+  - Fixed a bug where arguments of the wrong type were answered with a HEADER_MISMATCH error if they are also sent as a
+    header.
+  - Fixed a bug where resource templates and skills were missing from the capabilities for legacy clients.
+  - Fixed a bug where a notification could enable the legacy fallback for all following stdio requests.
+  - Fixed a bug in MCP::Client where error responses that are not JSON-RPC resulted in a Perl error.
+  - Fixed a warning in MCP::Client when a connection could not be established.
   - Fixed a bug in MCP::Client where header values with leading or trailing spaces were not encoded.
   - Fixed a bug in MCP::Server::Context where request_state accepted state with additional characters at the end.
   - Fixed bugs in MCP::Server::Transport::HTTP where invalid Base64 in routing headers was accepted, and trailing
     whitespace was not ignored.
   - Fixed a bug in MCP::Server::Transport::HTTP where Mcp-Param-* headers were not validated for tools added by the
     tools event.
-  - Fixed a bug in MCP::Server::Transport::HTTP where errors from asynchronous primitives were sent with status 200. The
-    event stream is now only opened once there is something to send, or after the heartbeat interval.
+  - Fixed a bug in MCP::Server::Transport::HTTP where errors from asynchronous primitives were sent with status 200.
+    The event stream is now only opened once there is something to send, or after the heartbeat interval.
   - Fixed a bug in MCP::Tool where structured_result replaced error results that did not match the output schema.
   - Fixed a bug where Mcp-Param-* headers for nullable booleans and integers were not compared correctly.
 

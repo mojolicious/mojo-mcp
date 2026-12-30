@@ -1,0 +1,174 @@
+use Mojo::Base -strict, -signatures;
+
+use Test::More;
+
+use MCP::Client;
+use MCP::Constants qw(INTERNAL_ERROR INVALID_PARAMS INVALID_REQUEST META_CLIENT_CAPABILITIES META_CLIENT_INFO),
+  qw(PARSE_ERROR);
+use MCP::Exception;
+use MCP::Server;
+use MCP::Server::Context;
+use Mojo::JSON qw(true);
+use Mojo::Promise;
+
+package TestTransport {
+  use Mojo::Base 'MCP::Server::Transport', -signatures;
+
+  has log => sub { [] };
+
+  sub can_notify ($self) {1}
+
+  sub handle_notification ($self, $notification, $context) { push @{$self->log}, $notification->{method} }
+
+  sub prepare_request ($self, $request, $context) {
+    push @{$self->log}, $request->{method};
+    MCP::Exception->throw_error(-1, 'Rejected') if $request->{method} eq 'prompts/list';
+  }
+
+  sub validate_tool_call ($self, $tool, $args, $context) { push @{$self->log}, $tool->name }
+}
+
+sub handle ($server, $method, $params = {}, $context = MCP::Server::Context->new) {
+  return $server->handle(MCP::Client->new->build_request($method, $params), $context);
+}
+
+subtest 'Metadata' => sub {
+  my $icons  = [{src => 'https://example.com/icon.png', mimeType => 'image/png', sizes => ['48x48']}];
+  my %common = (icons => $icons, meta => {'com.example/foo' => 'bar'}, name => 'test', title => 'Test');
+  my $server = MCP::Server->new(extensions => {'com.example/test' => {foo => true}});
+  $server->prompt(%common);
+  $server->resource(%common, annotations => {priority => 0.8}, size => 23);
+  $server->tool(%common);
+
+  my $request = sub ($method) { handle($server, $method)->{result} };
+  is_deeply $request->('server/discover')->{capabilities}{extensions}, {'com.example/test' => {foo => true}},
+    'extensions';
+
+  for my $type (qw(prompts resources tools)) {
+    my $info = $request->("$type/list")->{$type}[0];
+    is_deeply $info->{icons}, $icons, "icons for $type";
+    is_deeply $info->{_meta}, {'com.example/foo' => 'bar'}, "metadata for $type";
+    is $info->{title}, 'Test', "title for $type";
+  }
+
+  my $resource = $request->('resources/list')->{resources}[0];
+  is_deeply $resource->{annotations}, {priority => 0.8}, 'resource annotations';
+  is $resource->{size}, 23, 'resource size';
+};
+
+subtest 'Capabilities' => sub {
+  my $capabilities = sub ($server) { handle($server, 'server/discover')->{result}{capabilities} };
+  is_deeply $capabilities->(MCP::Server->new), {extensions => {}}, 'no capabilities';
+
+  my $server = MCP::Server->new;
+  $server->resource_template;
+  is_deeply $capabilities->($server), {extensions => {}, resources => {}}, 'templates are resources';
+  $server->prompt;
+  is_deeply $capabilities->($server), {extensions => {}, prompts => {}, resources => {}}, 'no completions';
+
+  $server = MCP::Server->new;
+  $server->on($_ => sub { }) for qw(prompts resources tools);
+  is_deeply $capabilities->($server),
+    {completions => {}, extensions => {}, prompts => {}, resources => {}, tools => {}}, 'primitives added by events';
+  $server->on(skills => sub { });
+  is_deeply $capabilities->($server)->{extensions}, {'io.modelcontextprotocol/skills' => {}}, 'skills extension';
+};
+
+subtest 'Discovery' => sub {
+  my $server = MCP::Server->new(cache_scope => 'private', cache_ttl => 5, instructions => 'Be nice');
+  my $result = handle($server, 'server/discover')->{result};
+  is $result->{instructions}, 'Be nice', 'instructions';
+  is $result->{cacheScope},   'private', 'cache scope';
+  is $result->{ttlMs},        5,         'cache ttl';
+};
+
+subtest 'Malformed requests' => sub {
+  my $server = MCP::Server->new;
+  my $error  = sub ($request) {
+    my $context  = MCP::Server::Context->new;
+    my $response = $server->handle($request, $context);
+    is $context->status, 400, 'right status';
+    return $response;
+  };
+
+  is_deeply $error->([]), {jsonrpc => '2.0', error => {code => PARSE_ERROR, message => 'Invalid JSON-RPC request'}},
+    'no id';
+  is_deeply $error->({id => 5}),
+    {jsonrpc => '2.0', id => 5, error => {code => INVALID_REQUEST, message => 'Missing JSON-RPC method'}}, 'same id';
+
+  my $request = MCP::Client->new->build_request('tools/list');
+  my $meta    = $request->{params}{_meta};
+  is $error->({%$request, id     => {}})->{error}{code},             INVALID_REQUEST, 'id';
+  is $error->({%$request, method => ['tools/list']})->{error}{code}, INVALID_REQUEST, 'method';
+  is $error->({%$request, params => []})->{error}{code},             INVALID_REQUEST, 'parameters';
+  is $error->({%$request, params => {_meta => 'x'}})->{error}{code}, INVALID_PARAMS,  'metadata';
+  is $error->({%$request, params => {_meta => {%$meta, META_CLIENT_INFO() => 'x'}}})->{error}{code}, INVALID_PARAMS,
+    'client info';
+};
+
+subtest 'Exceptions' => sub {
+  my $server = MCP::Server->new;
+  my $throw  = sub { MCP::Exception->throw_error(-5, 'No such project', data => {id => 23}, status => 400) };
+  $server->tool(name => 'sync',  code => $throw);
+  $server->tool(name => 'async', code => sub ($tool, $args) { Mojo::Promise->resolve->then($throw) });
+  $server->tool(name => 'die',   code => sub ($tool, $args) { die "secret\n" });
+  $server->log->level('fatal');
+
+  my $error    = {code => -5, message => 'No such project', data => {id => 23}};
+  my $context  = MCP::Server::Context->new;
+  my $response = handle($server, 'tools/call', {name => 'sync'}, $context);
+  is_deeply $response->{error}, $error, 'right error';
+  is $context->status, 400, 'right status';
+
+  handle($server, 'tools/call', {name => 'async'})->then(sub ($result) {
+    $response = $result;
+  })->wait;
+  is_deeply $response->{error}, $error, 'right error from promise';
+
+  is_deeply handle($server, 'tools/call', {name => 'die'})->{error},
+    {code => INTERNAL_ERROR, message => 'Internal error'}, 'other exceptions are not exposed';
+};
+
+subtest 'No result' => sub {
+  my $server = MCP::Server->new;
+  $server->prompt(name => 'none', code => sub ($prompt, $args) {return}, completions => {a => sub { return [] }});
+  $server->resource(uri => 'file:///none', code => sub ($resource) {return});
+  is handle($server, 'resources/read', {uri => 'file:///none'})->{error}{message}, 'Resource not found', 'not found';
+};
+
+subtest 'Custom transport' => sub {
+  my $server    = MCP::Server->new;
+  my $transport = TestTransport->new(server => $server);
+  my $context   = sub { MCP::Server::Context->new(transport => $transport) };
+  $server->tool(name => 'echo', code => sub ($tool, $args) {'echo'});
+
+  is handle($server, 'tools/call',   {name => 'echo'}, $context->())->{result}{content}[0]{text}, 'echo', 'tool called';
+  is handle($server, 'prompts/list', {}, $context->())->{error}{message}, 'Rejected', 'rejected by transport';
+  is $server->handle({jsonrpc => '2.0', method => 'notifications/foo'}, $context->()), undef, 'no response';
+  is_deeply $transport->log, ['tools/call', 'echo', 'prompts/list', 'notifications/foo'], 'right hooks';
+
+  my @messages;
+  my $subscription
+    = handle($server, 'subscriptions/listen', {notifications => {toolsListChanged => true}}, $context->());
+  isa_ok $subscription, 'MCP::Server::Subscription', 'right object';
+  $server->add_subscription($subscription->stream(sub ($message) {
+    push @messages, $message->{method};
+  }));
+  is $server->notify_list_changed('tools'),   1, 'notified';
+  is $server->notify_list_changed('prompts'), 0, 'not notified';
+  $server->remove_subscription($subscription);
+  is $server->notify_list_changed('tools'), 0, 'subscription is gone';
+  is_deeply \@messages, ['notifications/subscriptions/acknowledged', 'notifications/tools/list_changed'],
+    'right notifications';
+};
+
+subtest 'Resource lookups for subscriptions' => sub {
+  my $server = MCP::Server->new;
+  my $events = 0;
+  $server->on(resources => sub ($server, $resources, $context) { $events++ });
+  my $context = MCP::Server::Context->new(transport => TestTransport->new);
+  handle($server, 'subscriptions/listen', {notifications => {resourceSubscriptions => [1 .. 50]}}, $context);
+  is $events, 1, 'one event for all resources';
+};
+
+done_testing;

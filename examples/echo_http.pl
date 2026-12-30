@@ -5,10 +5,7 @@
 # {
 #   "mcpServers": {
 #     "mojo": {
-#       "url": "http://127.0.0.1:3000/mcp",
-#       "headers": {
-#         "Authorization": "Bearer mojo:test:123"
-#       }
+#       "url": "http://127.0.0.1:3000/mcp"
 #     }
 #   }
 # }

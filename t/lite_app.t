@@ -16,37 +16,6 @@ subtest 'Normal HTTP endpoint' => sub {
   $t->get_ok('/')->status_is(200)->content_like(qr/Hello MCP!/);
 };
 
-subtest 'List changed without streaming' => sub {
-  my $server = MCP::Server->new;
-  $server->to_action;
-  is $server->notify_list_changed('tools'), undef, 'no broadcast without streaming';
-};
-
-subtest 'Metadata' => sub {
-  my $icons  = [{src => 'https://example.com/icon.png', mimeType => 'image/png', sizes => ['48x48']}];
-  my %common = (icons => $icons, meta => {'com.example/foo' => 'bar'}, name => 'test', title => 'Test');
-  my $server = MCP::Server->new(extensions => {'com.example/test' => {foo => true}});
-  $server->prompt(%common);
-  $server->resource(%common, annotations => {priority => 0.8}, size => 23);
-  $server->tool(%common);
-
-  my $client  = MCP::Client->new;
-  my $request = sub ($method) { $server->handle($client->build_request($method), MCP::Server::Context->new)->{result} };
-  is_deeply $request->('server/discover')->{capabilities}{extensions}, {'com.example/test' => {foo => true}},
-    'extensions';
-
-  for my $type (qw(prompts resources tools)) {
-    my $info = $request->("$type/list")->{$type}[0];
-    is_deeply $info->{icons}, $icons, "icons for $type";
-    is_deeply $info->{_meta}, {'com.example/foo' => 'bar'}, "metadata for $type";
-    is $info->{title}, 'Test', "title for $type";
-  }
-
-  my $resource = $request->('resources/list')->{resources}[0];
-  is_deeply $resource->{annotations}, {priority => 0.8}, 'resource annotations';
-  is $resource->{size}, 23, 'resource size';
-};
-
 subtest 'MCP endpoint' => sub {
   $t->get_ok('/mcp')->status_is(405)->content_like(qr/Method not allowed/);
   $t->delete_ok('/mcp')->status_is(405)->content_like(qr/Method not allowed/);

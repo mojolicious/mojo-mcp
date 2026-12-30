@@ -4,6 +4,30 @@ use Test::More;
 use MCP::Tool;
 use Mojo::JSON qw(false true);
 
+subtest 'Default input schema' => sub {
+  my $tool = MCP::Tool->new;
+
+  is $tool->validate_input({}),    0, 'empty object is valid';
+  is $tool->validate_input(undef), 1, 'undefined arguments are invalid';
+};
+
+subtest 'Required properties' => sub {
+  my $tool = MCP::Tool->new(
+    input_schema => {type => 'object', properties => {msg => {type => 'string'}}, required => ['msg']});
+
+  is $tool->validate_input({msg => 'hello'}), 0, 'required string is valid';
+  is $tool->validate_input({}),               1, 'missing required property is invalid';
+  is $tool->validate_input({msg => 23}),      1, 'wrong property type is invalid';
+};
+
+subtest 'Additional properties' => sub {
+  my $tool = MCP::Tool->new(
+    input_schema => {type => 'object', properties => {msg => {type => 'string'}}, additionalProperties => false});
+
+  is $tool->validate_input({msg => 'hello'}),             0, 'known property is valid';
+  is $tool->validate_input({msg => 'hello', extra => 1}), 1, 'unknown property is invalid';
+};
+
 subtest 'Default dialect is JSON Schema 2020-12' => sub {
   my $tool
     = MCP::Tool->new(
@@ -100,6 +124,26 @@ subtest 'Output validation' => sub {
 
   my $schemaless = MCP::Tool->new;
   is $schemaless->validate_output({whatever => 1}), 0, 'no output schema';
+};
+
+subtest 'Results' => sub {
+  my $tool = MCP::Tool->new;
+  is_deeply $tool->text_result(5), {content => [{type => 'text', text => '5'}], isError => false}, 'text';
+  is_deeply $tool->audio_result('x', {mime_type => 'audio/ogg'}, 1),
+    {content => [{type => 'audio', data => 'eA==', mimeType => 'audio/ogg'}], isError => true}, 'audio';
+
+  my $annotations = {audience => ['user']};
+  is_deeply $tool->image_result('x', {annotations => $annotations, mime_type => 'image/gif'}),
+    {
+    content => [{type => 'image', data => 'eA==', mimeType => 'image/gif', annotations => $annotations}],
+    isError => false
+    },
+    'image';
+
+  my $options = {annotations => $annotations, description => 'Foo', mime_type => 'text/html', name => 'foo'};
+  my $link    = {type => 'resource_link', uri => 'file:///a', name => 'foo', description => 'Foo'};
+  is_deeply $tool->resource_link_result('file:///a', $options),
+    {content => [{%$link, annotations => $annotations, mimeType => 'text/html'}], isError => false}, 'resource link';
 };
 
 done_testing;

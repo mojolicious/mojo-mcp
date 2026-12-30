@@ -6,9 +6,12 @@ use Mojolicious::Lite;
 use Test::Mojo;
 use MCP::Client;
 use MCP::Constants qw(HEADER_MISMATCH INVALID_PARAMS META_CLIENT_CAPABILITIES META_PROTOCOL_VERSION),
-  qw(METHOD_NOT_FOUND PROTOCOL_VERSION UNSUPPORTED_PROTOCOL_VERSION);
+  qw(METHOD_NOT_FOUND PARSE_ERROR PROTOCOL_VERSION UNSUPPORTED_PROTOCOL_VERSION);
+use MCP::Headers qw(decode_header encode_header name_header param_headers param_matches);
 use MCP::Server;
 use MCP::Tool;
+use Mojo::JSON qw(true);
+use utf8;
 
 my $server = MCP::Server->new;
 
@@ -47,7 +50,8 @@ $server->on(
   }
 );
 
-any '/mcp' => $server->to_action({origins => ['https://example.com']});
+any '/mcp'     => $server->to_action({origins => ['https://example.com']});
+any '/default' => MCP::Server->new->to_action;
 
 my $invalid = MCP::Server->new;
 $invalid->tool(name => 'valid', code => sub ($tool, $args) {'valid'});
@@ -73,6 +77,63 @@ sub call ($name, $args, $headers) {
   delete @all{grep { !defined $all{$_} } keys %all};
   return $t->post_ok('/mcp' => \%all => json => $body);
 }
+
+subtest 'Header values' => sub {
+  my %values = (
+    ''                => '',
+    'plain text'      => 'plain text',
+    ' padded'         => '=?base64?IHBhZGRlZA==?=',
+    'padded '         => '=?base64?cGFkZGVkIA==?=',
+    "two\nlines"      => '=?base64?dHdvCmxpbmVz?=',
+    '♥'               => '=?base64?4pml?=',
+    '=?base64?Zm9v?=' => '=?base64?PT9iYXNlNjQ/Wm05dj89?='
+  );
+  for my $value (sort keys %values) {
+    is encode_header($value),          $values{$value}, 'right header';
+    is decode_header($values{$value}), $value,          'right value';
+  }
+
+  is decode_header('=?base64?Zm9?='),   undef, 'missing padding';
+  is decode_header('=?base64?Zm 9v?='), undef, 'invalid character';
+  is decode_header('=?base64?/w==?='),  undef, 'invalid UTF-8';
+  is decode_header("\x{ff}"),           undef, 'not ASCII';
+};
+
+subtest 'Name header' => sub {
+  is name_header({method => 'tools/call', params => {name => 'foo'}}),          'foo',       'tool name';
+  is name_header({method => 'resources/read', params => {uri => 'file:///a'}}), 'file:///a', 'resource URI';
+  is name_header({method => 'prompts/get'}),                                    '',          'missing name';
+  is name_header({method => 'tools/list'}),                                     undef,       'no name header';
+};
+
+subtest 'Parameter values' => sub {
+  my $tool = MCP::Tool->new(
+    input_schema => {
+      type       => 'object',
+      properties => {
+        a => {type => 'boolean', 'x-mcp-header' => 'A'},
+        b => {type => 'integer', 'x-mcp-header' => 'B'},
+        c => {type => 'object',  properties     => {d => {type => 'string', 'x-mcp-header' => 'D'}}}
+      }
+    }
+  );
+  my $values = sub ($args) { [map { $_->{value} } @{param_headers($tool, $args)}] };
+
+  is_deeply [map { $_->{name} } @{param_headers($tool, {})}], ['Mcp-Param-A', 'Mcp-Param-B', 'Mcp-Param-D'], 'names';
+  is_deeply $values->({a => true, b => 5, c => {d => 'x'}}),  ['true',        '5',   'x'],   'right values';
+  is_deeply $values->({a => \0, b => 0, c => {d => ''}}),     ['false',       '0',   ''],    'false values';
+  is_deeply $values->({a => undef, c => 'x'}),                [undef,         undef, undef], 'missing values';
+  is_deeply $values->({a => 1, b => 'x', c => {d => [1]}}),   ['true',        'x',   undef], 'invalid values';
+  is_deeply $values->('x'),                                   [undef,         undef, undef], 'invalid arguments';
+
+  my $integer = {type => 'integer', value => '5'};
+  is param_matches($integer,                             '5'),     1, 'same number';
+  is param_matches($integer,                             '5.0'),   1, 'same number in another format';
+  is param_matches($integer,                             '6'),     0, 'different number';
+  is param_matches($integer,                             'x'),     0, 'not a number';
+  is param_matches({type => 'string', value => '5'},     '5.0'),   0, 'different string';
+  is param_matches({type => 'boolean', value => 'true'}, 'false'), 0, 'different boolean';
+};
 
 subtest 'Routing headers' => sub {
   call('search', {}, {})->status_is(200)->json_is('/result/content/0/text' => 'searched');
@@ -207,6 +268,15 @@ subtest 'Parameter headers (client)' => sub {
   $client->ua->unsubscribe(start => $cb);
 };
 
+subtest 'Invalid arguments (client)' => sub {
+  my $client = MCP::Client->new(ua => $t->ua, url => $t->ua->server->url->path('/mcp'));
+  for my $args ({pretty => 1}, {limit => 'many'}, {query => {foo => 'bar'}}) {
+    my $result = $client->call_tool('search', $args);
+    is $result->{isError},          true,                                  'error the model can correct';
+    is $result->{content}[0]{text}, "Invalid arguments for tool 'search'", 'right message';
+  }
+};
+
 subtest 'Invalid annotations (client)' => sub {
   my $client = MCP::Client->new(ua => $t->ua, url => $t->ua->server->url->path('/invalid'));
 
@@ -258,12 +328,20 @@ subtest 'Origin' => sub {
   $t->post_ok('/mcp' => {%$headers, Origin => 'https://evil.com'}    => json => $body)
     ->status_is(403)
     ->json_is('/error' => 'Origin not allowed');
+
+  for my $origin ('http://localhost', 'http://localhost:3000', 'https://127.0.0.1:8080', 'http://[::1]:3000') {
+    $t->post_ok('/default' => {%$headers, Origin => $origin} => json => $body)->status_is(200, "$origin is allowed");
+  }
+  for my $origin ('https://example.com', 'http://localhost.evil.com', 'http://evil.com/#http://localhost', 'null') {
+    $t->post_ok('/default' => {%$headers, Origin => $origin} => json => $body)->status_is(403, "$origin is rejected");
+  }
+  $t->post_ok('/default' => $headers => json => $body)->status_is(200, 'no origin');
 };
 
 subtest 'Invalid JSON' => sub {
   $t->post_ok('/mcp' => {'Content-Type' => 'application/json'} => 'not json')
     ->status_is(400)
-    ->json_is('/error' => 'Invalid JSON');
+    ->json_is('/error/code' => PARSE_ERROR);
 };
 
 done_testing;

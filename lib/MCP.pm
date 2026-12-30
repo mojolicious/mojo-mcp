@@ -307,6 +307,14 @@ Documents that are too many to list get a template instead, and your code receiv
     }
   );
 
+Optional values, such as those for a search, go into a query.
+
+  uri_template => 'perl://modules{?name,limit}',
+  code         => sub ($resource, $args) {
+    my $limit = $args->{limit} // 10;
+    ...
+  }
+
 A template matches every URI of the right shape, so returning C<undef> is how you say that there is nothing there.
 Treat the values like any other user input. C<{key}> does not match a slash, but its value may still contain one that
 was percent-encoded, which matters as soon as it ends up in a file system path.
@@ -350,12 +358,12 @@ to matter as soon as it talks to the network.
   );
 
 The promise resolves to whatever a synchronous tool would have returned. Both transports serve other requests while
-it is pending.
+it is pending, except for stdio on Windows.
 
 Two details are worth copying. The argument becomes a path part instead of being interpolated into the URL, so a
 value containing a slash or a question mark cannot change which endpoint is called. And the chain ends in a
-C<catch>, which turns a failure into an error result; a promise that is rejected instead never produces a response
-at all.
+C<catch>, which turns a failure into an error result the model can read; a promise that is rejected instead is only
+reported as an internal error.
 
 =head2 Progress reports
 
@@ -378,14 +386,13 @@ shares with the transport.
 Notifications travel on the response stream of the request they belong to, which is upgraded from JSON to SSE the
 moment there is something to send. That needs no configuration and works behind a pre-forking web server.
 
-Capture the context in a variable before an async boundary, since L<MCP::Primitive/"context"> is only valid for the
-duration of the call itself.
+Every call gets its own copy of the tool, so the context can also be used after an async boundary. That also means
+you cannot store anything in the tool object for the next call.
 
   code => sub ($tool, $args) {
-    my $context = $tool->context;
     my $promise = Mojo::Promise->new;
     Mojo::IOLoop->timer(1 => sub {
-      $context->notify_progress(1, 1, 'Finished');
+      $tool->context->notify_progress(1, 1, 'Finished');
       $promise->resolve('Done');
     });
     return $promise;
@@ -429,7 +436,8 @@ to completion for nobody.
 
 Code that cannot subscribe to an event polls L<MCP::Server::Context/"is_cancelled"> instead. Both transports feed the
 same signal, a closed response stream over HTTP and a C<notifications/cancelled> notification over stdio, so a tool
-only has to handle it once.
+only has to handle it once. Over stdio that works for tools returning a promise, everything else blocks the server
+until it is done.
 
 =head2 Asking the client for input
 
@@ -443,7 +451,10 @@ calls it again with the answer.
       my $context = $tool->context;
       my $state   = $context->request_state;
       my $confirm = ($context->input_responses // {})->{confirm} // {};
-      return $tool->text_result("Deleted $state->{name}") if $state && ($confirm->{action} // '') eq 'accept';
+      if ($state && $confirm->{action}) {
+        my $ok = $confirm->{action} eq 'accept' && $confirm->{content}{ok};
+        return $tool->text_result($ok ? "Deleted $state->{name}" : 'Nothing has been deleted');
+      }
 
       return $tool->input_required({
         confirm => {
@@ -563,7 +574,8 @@ balancer need no special handling.
 Serve a remote endpoint over HTTPS, which the protocol requires and which is usually the reverse proxy's job. Two
 settings are worth having as well. L<MCP::Server/"state_secret"> has to be shared by every process that could serve
 a retry, or state minted by one worker is rejected by the next, and L<MCP::Server::Transport::HTTP/"origins">
-protects a server bound to localhost from being driven by a web page.
+has to list the web pages that may use your server from a browser. By default those are only the ones on localhost,
+which protects a server running there from being driven by any other web page.
 
   my $server = MCP::Server->new(state_secret => $ENV{MCP_STATE_SECRET});
 

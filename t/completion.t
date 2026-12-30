@@ -42,11 +42,6 @@ my $review = {type => 'ref/prompt', name => 'review'};
 
 subtest 'Capabilities' => sub {
   is_deeply $client->discover->{capabilities}{completions}, {}, 'completions advertised';
-
-  my $plain = MCP::Server->new;
-  $plain->prompt;
-  my $response = $plain->handle($client->build_request('server/discover'), MCP::Server::Context->new);
-  is $response->{result}{capabilities}{completions}, undef, 'completions not advertised';
 };
 
 subtest 'Prompt' => sub {

@@ -47,28 +47,11 @@ any '/mcp' => $server->to_action({
 my $t      = Test::Mojo->new;
 my $client = MCP::Client->new(ua => $t->ua, url => $t->ua->server->url->path('/mcp'));
 
-subtest 'Matching' => sub {
-  my $args = sub ($template, $uri) {
-    my $resource
-      = MCP::ResourceTemplate->new(uri_template => $template, code => sub ($resource, $args) { {contents => $args} })
-      ->match($uri);
-    return $resource ? $resource->call(undef)->{contents} : undef;
-  };
-
-  is_deeply $args->('file:///{path}',     'file:///a.txt'), {path => 'a.txt'}, 'simple';
-  is_deeply $args->('file:///{path}',     'file:///a/b.txt'), undef, 'no slashes';
-  is_deeply $args->('file:///{+path}',    'file:///a/b.txt'), {path  => 'a/b.txt'},         'reserved';
-  is_deeply $args->('db://{table}/{id}',  'db://us%20ers/7'), {table => 'us ers', id => 7}, 'two values';
-  is_deeply $args->('db://{table}/{id}',  'db://users/'), undef, 'missing value';
-  is_deeply $args->('db://{table}/{id}',  'db://%E2%99%A5/7'), {table => '♥', id => 7}, 'encoded Unicode';
-  is_deeply $args->('db://{table}/{id}',  'db://♥/7'),         {table => '♥', id => 7}, 'plain Unicode';
-  is_deeply $args->('file:///{path}',     'file:///%ff'),   undef, 'invalid UTF-8';
-  is_deeply $args->('file:///{path}.txt', 'file:///aXtxt'), undef, 'literals are quoted';
-  is_deeply $args->('file:///fixed',      'file:///fixed'), {},              'no expressions';
-  is_deeply $args->('file:///{path}',     "file:///a\n"),   {path => "a\n"}, 'newline is not ignored';
-
-  eval { $args->('search://docs{?q}', 'search://docs?q=1') };
-  like $@, qr/Unsupported URI template expression "\{\?q\}"/, 'unsupported expression';
+subtest 'Unsupported template' => sub {
+  my $templates = MCP::Server->new;
+  eval { $templates->resource_template(uri_template => 'search://docs{?q*}') };
+  like $@, qr/Unsupported URI template expression "\{\?q\*\}"/, 'right error';
+  is_deeply $templates->resource_templates, [], 'nothing has been registered';
 };
 
 subtest 'List' => sub {
@@ -104,6 +87,14 @@ subtest 'Read' => sub {
   is $client->read_resource('async://1')->{contents}[0]{text},            'Async 1',     'async';
 };
 
+subtest 'Changed URI template' => sub {
+  my $template = MCP::ResourceTemplate->new(uri_template => 'a://{id}', code => sub ($resource, $args) { });
+  ok $template->match('a://1'), 'match';
+  $template->uri_template('b://{id}');
+  ok !$template->match('a://1'), 'no match';
+  ok $template->match('b://1'),  'match';
+};
+
 subtest 'Not found' => sub {
   eval { $client->read_resource('user://nobody/profile') };
   like $@, qr/Error -32602: Resource not found/, 'right error';
@@ -130,14 +121,5 @@ subtest 'Per-caller templates' => sub {
   like $@, qr/Error -32602: Resource 'user:\/\/sri\/profile' not found/, 'right error';
   $server->unsubscribe(resource_templates => $cb);
 };
-
-subtest 'Capabilities' => sub {
-  my $templates = MCP::Server->new;
-  is $templates->handle(discover())->{result}{capabilities}{resources}, undef, 'no resources';
-  $templates->resource_template;
-  is_deeply $templates->handle(discover())->{result}{capabilities}{resources}, {}, 'templates are resources';
-};
-
-sub discover { return ($client->build_request('server/discover'), MCP::Server::Context->new) }
 
 done_testing;

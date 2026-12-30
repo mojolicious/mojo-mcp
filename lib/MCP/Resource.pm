@@ -1,8 +1,9 @@
 package MCP::Resource;
 use Mojo::Base 'MCP::Primitive', -signatures;
 
-use Mojo::Util   qw(b64_encode);
-use Scalar::Util qw(blessed);
+use MCP::Constants qw(INVALID_PARAMS);
+use MCP::Exception;
+use Mojo::Util qw(b64_encode);
 
 has annotations => sub { {} };
 has code        => sub { die 'Resource code not implemented' };
@@ -17,11 +18,11 @@ sub binary_resource ($self, $data) {
   return $result;
 }
 
-sub call ($self, $context) {
-  local $self->{context} = $context;
-  my $result = $self->code->($self);
-  return $result->then(sub { $self->_type_check($_[0]) }) if blessed($result) && $result->isa('Mojo::Promise');
-  return $self->_type_check($result);
+sub call ($self, $context) { return $self->_call($context) }
+
+sub entry ($self) {
+  my $info = {uri => $self->uri, name => $self->name, description => $self->description, mimeType => $self->mime_type};
+  return $self->_entry($info, annotations => $self->annotations, size => $self->size);
 }
 
 sub text_resource ($self, $text) {
@@ -30,7 +31,7 @@ sub text_resource ($self, $text) {
 }
 
 sub _type_check ($self, $result) {
-  return undef unless defined $result;
+  MCP::Exception->throw_error(INVALID_PARAMS, 'Resource not found') unless defined $result;
   return $result if ref $result eq 'HASH' && (exists $result->{contents} || exists $result->{resultType});
   return $self->text_resource($result);
 }
@@ -121,8 +122,14 @@ Returns a binary resource in the expected format.
 
   my $result = $resource->call($context);
 
-Calls the resource with context, returning a result, or C<undef> if the resource was not found. The result can be a
-promise or a direct value.
+Calls the resource with context, returning a result. The result can be a promise or a direct value. Throws an
+L<MCP::Exception> if L</"code"> returned C<undef>, because the resource was not found.
+
+=head2 entry
+
+  my $entry = $resource->entry;
+
+The entry for this resource in the C<resources/list> result.
 
 =head2 text_resource
 

@@ -20,6 +20,11 @@ sub acknowledgement ($self) {
   return {jsonrpc => '2.0', method => 'notifications/subscriptions/acknowledged', params => $params};
 }
 
+sub filter_resources ($self, $cb) {
+  my @uris = grep { defined $_ && !ref $_ && $cb->($_) } @{$self->_uris};
+  return $self->notifications({%{$self->notifications}, resourceSubscriptions => \@uris});
+}
+
 sub honoured ($self) {
   my $requested = $self->notifications;
   my $honoured  = {map { $_ => true } grep { $requested->{$_} } values %{(FILTERS)}};
@@ -31,6 +36,12 @@ sub honoured ($self) {
 sub notification ($self, $method, $params = {}) {
   my $meta = {%{$params->{_meta} // {}}, META_SUBSCRIPTION_ID() => $self->id};
   return {jsonrpc => '2.0', method => $method, params => {%$params, _meta => $meta}};
+}
+
+sub notify ($self, $method, $params = {}) {
+  return 0 unless $self->wants($method, $params) && (my $stream = $self->stream);
+  $stream->($self->notification($method, $params));
+  return 1;
 }
 
 sub wants ($self, $method, $params = {}) {
@@ -88,9 +99,9 @@ never delivered.
 =head2 stream
 
   my $stream    = $subscription->stream;
-  $subscription = $subscription->stream(Mojolicious::Controller->new);
+  $subscription = $subscription->stream(sub ($message) { ... });
 
-The L<Mojolicious::Controller> serving the SSE stream for this subscription, when the HTTP transport is in use.
+Callback installed by the transport, to be called with every message for this subscription.
 
 =head1 METHODS
 
@@ -102,6 +113,12 @@ L<MCP::Server::Subscription> inherits all methods from L<Mojo::Base> and impleme
 
 The C<notifications/subscriptions/acknowledged> notification a server has to send as the very first message on a
 subscription stream, listing the notification types it will actually deliver.
+
+=head2 filter_resources
+
+  $subscription = $subscription->filter_resources(sub ($uri) { ... });
+
+Only keep the resources in L</"notifications"> for which the callback returns true.
 
 =head2 honoured
 
@@ -116,6 +133,13 @@ The subset of L</"notifications"> the server actually supports.
 
 Build a JSON-RPC notification for this subscription, tagged with L</"id"> in
 C<_meta.io.modelcontextprotocol/subscriptionId>.
+
+=head2 notify
+
+  my $bool = $subscription->notify($method);
+  my $bool = $subscription->notify($method, {foo => 'bar'});
+
+Send a notification to L</"stream">, if this subscription L</"wants"> it.
 
 =head2 wants
 

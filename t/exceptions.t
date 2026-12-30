@@ -5,7 +5,8 @@ use Test::More;
 use Mojolicious::Lite;
 use Test::Mojo;
 use MCP::Client;
-use MCP::Constants qw(INTERNAL_ERROR META_PROTOCOL_VERSION PROTOCOL_VERSION);
+use MCP::Constants qw(INTERNAL_ERROR INVALID_PARAMS INVALID_REQUEST META_CLIENT_CAPABILITIES),
+  qw(META_PROTOCOL_VERSION MISSING_CLIENT_CAPABILITY PROTOCOL_VERSION);
 use MCP::Server;
 use Mojo::Promise;
 
@@ -32,6 +33,16 @@ $server->on(
 
 app->log->level('fatal');
 any '/mcp' => $server->to_action;
+
+my $strict = MCP::Server->new;
+$strict->prompt(name => 'greet', arguments => [{name => 'who', required => 1}], code => sub ($prompt, $args) {'Hi'});
+$strict->tool(
+  name => 'ask',
+  code => sub ($tool, $args) {
+    return $tool->input_required({name => {method => 'elicitation/create', params => {message => 'Name?'}}});
+  }
+);
+any '/strict' => $strict->to_action({streaming => 1});
 
 my $t      = Test::Mojo->new;
 my $client = MCP::Client->new(ua => $t->ua, url => $t->ua->server->url->path('/mcp'));
@@ -78,6 +89,36 @@ subtest 'Nothing is leaked' => sub {
     ->json_is('/error/message' => 'Internal error')
     ->json_hasnt('/error/data')
     ->content_unlike(qr/kaboom|secret/);
+};
+
+subtest 'Malformed requests' => sub {
+  my $meta = {META_PROTOCOL_VERSION() => PROTOCOL_VERSION, META_CLIENT_CAPABILITIES() => {}};
+  my $test = sub ($name, $code, $status, %request) {
+    my $method  = ref $request{method} ? 'x' : $request{method};
+    my $headers = {'MCP-Protocol-Version' => PROTOCOL_VERSION, 'Mcp-Method' => $method, 'Mcp-Name' => 'greet'};
+    $headers->{'Mcp-Name'} = 'ask' if $method eq 'tools/call';
+    $t->post_ok('/strict' => $headers => json => {jsonrpc => '2.0', id => 1, %request})
+      ->status_is($status, $name)
+      ->json_is('/error/code' => $code);
+  };
+
+  $test->('parameters', INVALID_REQUEST, 400, method => 'tools/list', params => []);
+  $test->('parameters', INVALID_REQUEST, 400, method => 'initialize', params => 'x');
+  $test->(
+    'prompt arguments', INVALID_PARAMS, 200,
+    method => 'prompts/get',
+    params => {name => 'greet', arguments => ['x'], _meta => $meta}
+  );
+  $test->(
+    'notifications', INVALID_PARAMS, 200,
+    method => 'subscriptions/listen',
+    params => {notifications => ['x'], _meta => $meta}
+  );
+  $test->(
+    'client capability', MISSING_CLIENT_CAPABILITY, 400,
+    method => 'tools/call',
+    params => {name => 'ask', _meta => {%$meta, META_CLIENT_CAPABILITIES() => {elicitation => 'x'}}}
+  );
 };
 
 subtest 'Server survives' => sub {

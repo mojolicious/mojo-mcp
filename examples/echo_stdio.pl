@@ -5,7 +5,8 @@
 # {
 #   "mcpServers": {
 #     "mojo": {
-#       "command": "/home/kraih/mojo-mcp/examples/echo_stdio.pl"
+#       "command": "perl",
+#       "args": ["/home/kraih/mojo-mcp/examples/echo_stdio.pl"]
 #     }
 #   }
 # }

@@ -225,6 +225,26 @@ subtest 'Client capabilities (asynchronous)' => sub {
   is_deeply [$ask->(1)], [MISSING_CLIENT_CAPABILITY, 200, 'text/event-stream'], 'stream was already open';
 };
 
+subtest 'Request state (asynchronous)' => sub {
+  my $server = MCP::Server->new;
+  $server->tool(
+    name => 'later',
+    code => sub ($tool, $args) {
+      return Mojo::Promise->resolve->then(sub {
+        my $state = $tool->context->request_state;
+        return $state ? "Step $state->{step}" : $tool->input_required(undef, {step => 2});
+      });
+    }
+  );
+  $t->app->routes->any('/later' => $server->to_action);
+  my $client = MCP::Client->new(ua => $t->ua, url => $t->ua->server->url->path('/later'));
+
+  my $result = $client->call_tool('later');
+  is $result->{resultType}, 'input_required', 'input required';
+  $result = $client->call_tool('later', {}, {request_state => $result->{requestState}});
+  is $result->{content}[0]{text}, 'Step 2', 'state survived';
+};
+
 subtest 'Resource cache hints' => sub {
   my $result = $client->read_resource('file:///report');
   is $result->{ttlMs},      60_000,   'cache ttl';

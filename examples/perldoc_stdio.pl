@@ -5,7 +5,8 @@
 # {
 #   "mcpServers": {
 #     "perldoc": {
-#       "command": "/home/kraih/mojo-mcp/examples/perldoc_stdio.pl"
+#       "command": "perl",
+#       "args": ["/home/kraih/mojo-mcp/examples/perldoc_stdio.pl"]
 #     }
 #   }
 # }

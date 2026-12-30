@@ -5,9 +5,10 @@ use Crypt::PRNG qw(random_bytes);
 use List::Util  qw(first min);
 use Mojo::JSON  qw(false true);
 use Mojo::Log;
-use MCP::Constants qw(HEADER_MISMATCH INSUFFICIENT_SCOPE INTERNAL_ERROR INVALID_PARAMS INVALID_REQUEST),
+use MCP::Constants qw(INSUFFICIENT_SCOPE INTERNAL_ERROR INVALID_PARAMS INVALID_REQUEST),
   qw(META_CLIENT_CAPABILITIES META_CLIENT_INFO META_LOG_LEVEL META_PROTOCOL_VERSION META_SERVER_INFO),
   qw(METHOD_NOT_FOUND MISSING_CLIENT_CAPABILITY PARSE_ERROR SUPPORTED_VERSIONS UNSUPPORTED_PROTOCOL_VERSION);
+use MCP::Exception;
 use MCP::Prompt;
 use MCP::Resource;
 use MCP::ResourceTemplate;
@@ -18,6 +19,25 @@ use MCP::Server::Transport::Stdio;
 use MCP::Skill;
 use MCP::Tool;
 use Scalar::Util qw(blessed);
+
+# Method to kind of primitive and result field
+use constant LISTS => {
+  'prompts/list'             => ['prompts',            'prompts'],
+  'resources/list'           => ['resources',          'resources'],
+  'resources/templates/list' => ['resource_templates', 'resourceTemplates'],
+  'skills/list'              => ['skills',             'skills'],
+  'tools/list'               => ['tools',              'tools']
+};
+
+use constant METHODS => {
+  'completion/complete'  => '_handle_complete',
+  'prompts/get'          => '_handle_prompts_get',
+  'resources/read'       => '_handle_resources_read',
+  'server/discover'      => '_handle_discover',
+  'skills/get'           => '_handle_skills_get',
+  'subscriptions/listen' => '_handle_listen',
+  'tools/call'           => '_handle_tools_call'
+};
 
 has cache_scope => 'public';
 has cache_ttl   => 0;
@@ -31,34 +51,33 @@ has resources          => sub { [] };
 has skills             => sub { [] };
 has state_secret       => sub { random_bytes(32) };
 has state_timeout      => 300;
+has subscriptions      => sub { [] };
 has tools              => sub { [] };
-has 'transport';
-has version => '1.0.0';
+has version            => '1.0.0';
+
+sub add_subscription ($self, $subscription) {
+  push @{$self->subscriptions}, $subscription;
+  $subscription->stream->($subscription->acknowledgement);
+  return $self;
+}
 
 sub handle ($self, $request, $context) {
-  return _jsonrpc_error(PARSE_ERROR,     'Invalid JSON-RPC request') unless ref $request eq 'HASH';
-  return _jsonrpc_error(INVALID_REQUEST, 'Missing JSON-RPC method')  unless $request->{method};
+  my $id = ref $request eq 'HASH' && !ref $request->{id} ? $request->{id} : undef;
 
-  # Requests
-  if (defined(my $id = $request->{id})) {
-    my $response;
-    return $self->_internal_error($context, $id, $@)
-      unless eval { $response = $self->_dispatch($request, $id, $context); 1 };
-    return $response;
-  }
-
-  # Notifications (ignored for now)
-  return undef;
+  my $response;
+  return $self->_error($@, $id, $context) unless eval {
+    _validate_request($request);
+    if (defined $id) { $response = $self->_handle_request($request, $id, $context) }
+    else             { $context->transport->handle_notification($request, $context) }
+    1;
+  };
+  return $response;
 }
 
-sub notify_list_changed ($self, $kind) {
-  return undef unless my $transport = $self->transport;
-  return $transport->notify_all("notifications/$kind/list_changed");
-}
+sub notify_list_changed ($self, $kind) { return $self->_notify("notifications/$kind/list_changed") }
 
 sub notify_resource_updated ($self, $uri) {
-  return undef unless my $transport = $self->transport;
-  return $transport->notify_all('notifications/resources/updated', {uri => $uri});
+  return $self->_notify('notifications/resources/updated', {uri => $uri});
 }
 
 sub oauth_metadata ($self, %args) {
@@ -76,6 +95,10 @@ sub prompt ($self, %args) {
   my $prompt = MCP::Prompt->new(%args);
   push @{$self->prompts}, $prompt;
   return $prompt;
+}
+
+sub remove_subscription ($self, $subscription) {
+  return $self->subscriptions([grep { $_ != $subscription } @{$self->subscriptions}]);
 }
 
 sub resource ($self, %args) {
@@ -97,14 +120,14 @@ sub skill ($self, %args) {
 }
 
 sub to_action ($self, $options = {}) {
-  $self->transport(my $http = MCP::Server::Transport::HTTP->new(server => $self, %$options));
-  return sub ($c) { $http->handle_request($c) };
+  my $http = MCP::Server::Transport::HTTP->new(server => $self, %$options);
+  return sub ($c) {
+    $self->{log} //= $c->app->log;
+    $http->handle_request($c);
+  };
 }
 
-sub to_stdio ($self) {
-  $self->transport(my $stdio = MCP::Server::Transport::Stdio->new(server => $self));
-  $self->transport->handle_requests;
-}
+sub to_stdio ($self) { return MCP::Server::Transport::Stdio->new(server => $self)->handle_requests }
 
 sub tool ($self, %args) {
   my $tool = MCP::Tool->new(%args);
@@ -112,234 +135,13 @@ sub tool ($self, %args) {
   return $tool;
 }
 
-sub _handle_complete ($self, $params, $id, $context) {
-  my ($ref, $argument, $extra) = map { ref $_ eq 'HASH' ? $_ : {} } @$params{qw(ref argument context)};
-  my ($name, $value) = @$argument{qw(name value)};
-  return _jsonrpc_error(INVALID_PARAMS, 'Invalid completion argument', $id)
-    if grep { !defined $_ || ref $_ } $name, $value;
-
-  my $type = $ref->{type} // '';
-  my $primitive;
-  if ($type eq 'ref/prompt') {
-    $primitive = first { $_->name eq ($ref->{name} // '') } @{$self->_prompts($context)};
-  }
-  elsif ($type eq 'ref/resource') {
-    $primitive = first { $_->uri_template eq ($ref->{uri} // '') } @{$self->_resource_templates($context)};
-  }
-  return _jsonrpc_error(INVALID_PARAMS, 'Completion reference not found', $id) unless $primitive;
-  if (my $err = $self->_check_scope($primitive, $context, $id)) { return $err }
-
-  my $args = ref $extra->{arguments} eq 'HASH' ? $extra->{arguments} : {};
-  return $self->_respond($primitive->complete($name, $value, $args, $context), $id, $context);
-}
-
-sub _handle_discover ($self) {
-  my $transport = $self->transport;
-  my $notify    = $transport && $transport->notifications;
-  my $caps      = $notify ? {listChanged => true} : {};
-
-  my $skills       = @{$self->skills};
-  my $capabilities = {extensions => {%{$self->extensions}, $skills ? ('io.modelcontextprotocol/skills' => {}) : ()}};
-  $capabilities->{completions} = {} if grep { keys %{$_->completions} } @{$self->prompts}, @{$self->resource_templates};
-  $capabilities->{prompts}     = $caps if @{$self->prompts};
-  $capabilities->{resources}   = {%$caps, $notify ? (subscribe => true) : ()}
-    if @{$self->resources} || @{$self->resource_templates} || $skills;
-  $capabilities->{tools} = $caps if @{$self->tools};
-
-  my $result = {supportedVersions => SUPPORTED_VERSIONS, capabilities => $capabilities};
-  if (defined(my $instructions = $self->instructions)) { $result->{instructions} = $instructions }
-  return $result;
-}
-
-sub _handle_listen ($self, $params, $id, $context) {
-  my $transport = $self->transport;
-  unless ($transport && $transport->notifications) {
-    $context->status(404);
-    return _jsonrpc_error(METHOD_NOT_FOUND, "Method 'subscriptions/listen' not found", $id);
-  }
-
-  # Updates would reveal resources the caller is not allowed to read
-  my $filter = {%{$params->{notifications} // {}}};
-  if (ref(my $uris = $filter->{resourceSubscriptions}) eq 'ARRAY') {
-    $filter->{resourceSubscriptions} = [grep { $self->_is_readable($_, $context) } @$uris];
-  }
-
-  return MCP::Server::Subscription->new(id => $id, notifications => $filter);
-}
-
-sub _handle_prompts_list ($self, $context) {
-  my $all = $self->_prompts($context);
-
-  my (@prompts, @listed);
-  for my $prompt (@$all) {
-    next unless $context->has_scope(@{$prompt->scopes});
-    my $info = {name => $prompt->name, description => $prompt->description, arguments => $prompt->arguments};
-    push @prompts, _describe($prompt, $info);
-    push @listed,  $prompt;
-  }
-
-  return {prompts => \@prompts}, $self->_list_cache_hints('prompts', $all, \@listed);
-}
-
-sub _handle_prompts_get ($self, $params, $id, $context) {
-  my $name = $params->{name}      // '';
-  my $args = $params->{arguments} // {};
-  return _jsonrpc_error(INVALID_PARAMS, "Prompt '$name' not found", $id)
-    unless my $prompt = first { $_->name eq $name } @{$self->_prompts($context)};
-  if (my $err = $self->_check_scope($prompt, $context, $id)) { return $err }
-  return _jsonrpc_error(INVALID_PARAMS, 'Invalid arguments', $id) if $prompt->validate_input($args);
-  $self->_state($context, $params, 'prompts/get', $name);
-
-  return $self->_respond($prompt->call($args, $context), $id, $context);
-}
-
-sub _handle_resources_list ($self, $context) {
-  my $all = $self->_resources($context);
-
-  my (@resources, @listed);
-  for my $resource (@$all) {
-    next unless $context->has_scope(@{$resource->scopes});
-    my $info = {
-      uri         => $resource->uri,
-      name        => $resource->name,
-      description => $resource->description,
-      mimeType    => $resource->mime_type
-    };
-    my $annotations = $resource->annotations;
-    $info->{annotations} = $annotations if keys %$annotations;
-    if (defined(my $size = $resource->size)) { $info->{size} = $size }
-    push @resources, _describe($resource, $info);
-    push @listed,    $resource;
-  }
-
-  return {resources => \@resources}, $self->_list_cache_hints('resources', $all, \@listed);
-}
-
-sub _handle_resources_templates_list ($self, $context) {
-  my $all = $self->_resource_templates($context);
-
-  my (@templates, @listed);
-  for my $template (@$all) {
-    next unless $context->has_scope(@{$template->scopes});
-    my $info = {uriTemplate => $template->uri_template, name => $template->name, description => $template->description};
-    if (defined(my $mime_type = $template->mime_type)) { $info->{mimeType} = $mime_type }
-
-    my $annotations = $template->annotations;
-    $info->{annotations} = $annotations if keys %$annotations;
-    push @templates, _describe($template, $info);
-    push @listed,    $template;
-  }
-
-  return {resourceTemplates => \@templates}, $self->_list_cache_hints('resource_templates', $all, \@listed);
-}
-
-sub _handle_resources_read ($self, $params, $id, $context) {
-  my $uri = $params->{uri} // '';
-  return _jsonrpc_error(INVALID_PARAMS, "Resource '$uri' not found", $id)
-    unless my $resource = $self->_find_resource($uri, $context);
-  if (my $err = $self->_check_scope($resource, $context, $id)) { return $err }
-  my $hints = $self->_state($context, $params, 'resources/read', $uri) ? undef : _primitive_cache_hints($resource);
-
-  return $self->_respond($resource->call($context), $id, $context, $hints);
-}
-
-sub _handle_skills_get ($self, $params, $id, $context) {
-  my $uri = $params->{uri} // '';
-  return _jsonrpc_error(INVALID_PARAMS, "Skill '$uri' not found", $id)
-    unless my $skill = first { $_->uri eq $uri } @{$self->_skills($context)};
-  if (my $err = $self->_check_scope($skill, $context, $id)) { return $err }
-  return $self->_jsonrpc_response({skill => $skill->entry}, $id, _primitive_cache_hints($skill));
-}
-
-sub _handle_skills_list ($self, $context) {
-  my $all    = $self->_skills($context);
-  my @listed = grep { $context->has_scope(@{$_->scopes}) } @$all;
-  return {skills => [map { $_->entry } @listed]}, $self->_list_cache_hints('skills', $all, \@listed);
-}
-
-sub _handle_tools_call ($self, $params, $id, $context) {
-  my $name = $params->{name}      // '';
-  my $args = $params->{arguments} // {};
-  return _jsonrpc_error(INVALID_PARAMS, "Tool '$name' not found", $id)
-    unless my $tool = first { $_->name eq $name } @{$self->_tools($context)};
-  if (my $err       = $self->_check_scope($tool, $context, $id)) { return $err }
-  if (my $transport = $context->transport) {
-    if (my $message = $transport->validate_tool_call($tool, $args, $context)) {
-      $context->status(400);
-      return _jsonrpc_error(HEADER_MISMATCH, $message, $id);
-    }
-  }
-  return _jsonrpc_error(INVALID_PARAMS, 'Invalid arguments', $id) unless ref $args eq 'HASH';
-
-  # Arguments that fail the input schema are tool execution errors, so the model can correct them
-  return $self->_respond($tool->text_result("Invalid arguments for tool '$name'", 1), $id, $context)
-    if $tool->validate_input($args);
-  $self->_state($context, $params, 'tools/call', $name);
-
-  return $self->_respond($tool->call($args, $context), $id, $context);
-}
-
-sub _handle_tools_list ($self, $context) {
-  my $all = $self->_tools($context);
-
-  my (@tools, @listed);
-  for my $tool (@$all) {
-    next unless $context->has_scope(@{$tool->scopes});
-    my $info = {name => $tool->name, description => $tool->description, inputSchema => $tool->input_schema};
-    if (my $output_schema = $tool->output_schema) { $info->{outputSchema} = $output_schema }
-
-    my $annotations = $tool->annotations;
-    $info->{annotations} = $annotations if keys %$annotations;
-    push @tools,  _describe($tool, $info);
-    push @listed, $tool;
-  }
-
-  return {tools => \@tools}, $self->_list_cache_hints('tools', $all, \@listed);
-}
-
 sub _cache_hints ($ttl, $scope) { return {cacheScope => $scope, ttlMs => $ttl} }
 
-sub _check_fields ($meta, $id) {
-  my $version = $meta->{+META_PROTOCOL_VERSION};
-  return _jsonrpc_error(INVALID_PARAMS, 'Missing protocol version', $id) unless defined $version;
-  return _jsonrpc_error(UNSUPPORTED_PROTOCOL_VERSION, "Unsupported protocol version '$version'",
-    $id, {supported => SUPPORTED_VERSIONS, requested => $version})
-    unless first { $_ eq $version } @{(SUPPORTED_VERSIONS)};
-  return _jsonrpc_error(INVALID_PARAMS, 'Missing client capabilities', $id)
-    unless ref $meta->{+META_CLIENT_CAPABILITIES} eq 'HASH';
-  return undef;
-}
-
-sub _check_meta ($self, $params, $id, $context) {
-  my $meta = $params->{_meta} // {};
-
-  if (my $err = _check_fields($meta, $id)) {
-    $context->status(400);
-    return $err;
-  }
-
-  $context->protocol_version($meta->{+META_PROTOCOL_VERSION});
-  $context->client_capabilities($meta->{+META_CLIENT_CAPABILITIES});
-  if (my $info = $meta->{+META_CLIENT_INFO})       { $context->client_info($info) }
-  if (my $level = $meta->{+META_LOG_LEVEL})        { $context->log_level($level) }
-  if (defined(my $token = $meta->{progressToken})) { $context->progress_token($token) }
-
-  return undef;
-}
-
-sub _check_scope ($self, $primitive, $context, $id) {
+sub _check_scope ($self, $primitive, $context) {
   my $scopes = $primitive->scopes;
-  return undef if $context->has_scope(@$scopes);
-  $context->insufficient_scope($scopes)->status(403);
-  return _jsonrpc_error(INSUFFICIENT_SCOPE, 'Insufficient scope', $id);
-}
-
-sub _describe ($primitive, $info) {
-  my ($icons, $meta, $title) = ($primitive->icons, $primitive->meta, $primitive->title);
-  $info->{_meta} = $meta  if keys %$meta;
-  $info->{icons} = $icons if @$icons;
-  $info->{title} = $title if defined $title;
-  return $info;
+  return if $context->has_scope(@$scopes);
+  $context->insufficient_scope($scopes);
+  MCP::Exception->throw_error(INSUFFICIENT_SCOPE, 'Insufficient scope', status => 403);
 }
 
 sub _dispatch ($self, $request, $id, $context) {
@@ -348,175 +150,213 @@ sub _dispatch ($self, $request, $id, $context) {
 
   # Legacy
   if (my $version = $context->legacy) {
-    if (my $result = legacy_result($self, $method, $version)) { return $self->_jsonrpc_response($result, $id) }
+    if (my $result = legacy_result($self, $method, $version, $self->_kinds)) { return $result }
     legacy_context($params, $context);
   }
-  elsif (my $err = $self->_check_meta($params, $id, $context)) { return $err }
+  else { _prepare_context($params, $context) }
 
-  if ($method eq 'server/discover') {
-    my $hints = _cache_hints($self->cache_ttl, $self->cache_scope);
-    return $self->_jsonrpc_response($self->_handle_discover, $id, $hints);
-  }
-  elsif ($method eq 'tools/list') {
-    my ($result, $hints) = $self->_handle_tools_list($context);
-    return $self->_jsonrpc_response($result, $id, $hints);
-  }
-  elsif ($method eq 'tools/call') {
-    return $self->_handle_tools_call($params, $id, $context);
-  }
-  elsif ($method eq 'prompts/list') {
-    my ($result, $hints) = $self->_handle_prompts_list($context);
-    return $self->_jsonrpc_response($result, $id, $hints);
-  }
-  elsif ($method eq 'prompts/get') {
-    return $self->_handle_prompts_get($params, $id, $context);
-  }
-  elsif ($method eq 'resources/list') {
-    my ($result, $hints) = $self->_handle_resources_list($context);
-    return $self->_jsonrpc_response($result, $id, $hints);
-  }
-  elsif ($method eq 'resources/read') {
-    return $self->_handle_resources_read($params, $id, $context);
-  }
-  elsif ($method eq 'resources/templates/list') {
-    my ($result, $hints) = $self->_handle_resources_templates_list($context);
-    return $self->_jsonrpc_response($result, $id, $hints);
-  }
-  elsif ($method eq 'completion/complete') {
-    return $self->_handle_complete($params, $id, $context);
-  }
-  elsif ($method eq 'skills/list') {
-    my ($result, $hints) = $self->_handle_skills_list($context);
-    return $self->_jsonrpc_response($result, $id, $hints);
-  }
-  elsif ($method eq 'skills/get') {
-    return $self->_handle_skills_get($params, $id, $context);
-  }
-  elsif ($method eq 'subscriptions/listen') {
-    return $self->_handle_listen($params, $id, $context);
-  }
-
-  # Method not found
-  $context->status(404);
-  return _jsonrpc_error(METHOD_NOT_FOUND, "Method '$method' not found", $id);
+  if (my $list    = LISTS->{$method})   { return $self->_list(@$list, $context) }
+  if (my $handler = METHODS->{$method}) { return $self->$handler($params, $id, $context) }
+  _method_not_found($method);
 }
 
-sub _find_resource ($self, $uri, $context) {
-  my $resource = first { $_->uri eq $uri } @{$self->_resources($context)};
-  return $resource if $resource;
-
-  for my $primitive (@{$self->_skills($context)}, @{$self->_resource_templates($context)}) {
-    if ($resource = $primitive->match($uri)) { return $resource }
+sub _error ($self, $err, $id, $context) {
+  unless (blessed $err && $err->isa('MCP::Exception')) {
+    $self->log->error("MCP request failed: $err");
+    $err = MCP::Exception->new('Internal error')->status(500);
   }
 
-  return undef;
+  if (defined(my $status = $err->status)) { $context->status($status) }
+  my $error = {code => $err->code, message => $err->message};
+  if (defined(my $data = $err->data)) { $error->{data} = $data }
+  return {jsonrpc => '2.0', error => $error, defined $id ? (id => $id) : ()};
 }
 
-sub _internal_error ($self, $context, $id, $err) {
-  return _jsonrpc_error(INVALID_PARAMS, $err->message, $id)
-    if blessed($err) && $err->isa('MCP::Exception::RequestState');
-
-  $self->log->error("MCP request failed: $err");
-  $context->status(500);
-  return _jsonrpc_error(INTERNAL_ERROR, 'Internal error', $id);
+sub _find ($self, $kind, $field, $value, $context) {
+  return first { $_->$field eq $value } @{$self->_primitives($kind, $context)};
 }
 
-sub _is_readable ($self, $uri, $context) {
-  return undef if !defined $uri || ref $uri;
-  return undef unless my $resource = $self->_find_resource($uri, $context);
-  return $context->has_scope(@{$resource->scopes});
+sub _handle_complete ($self, $params, $id, $context) {
+  my ($ref, $argument, $extra) = map { ref $_ eq 'HASH' ? $_ : {} } @$params{qw(ref argument context)};
+  my ($name, $value) = @$argument{qw(name value)};
+  _invalid_params('Invalid completion argument') if grep { !defined $_ || ref $_ } $name, $value;
+
+  my $type = $ref->{type} // '';
+  my $primitive;
+  if    ($type eq 'ref/prompt') { $primitive = $self->_find('prompts', 'name', $ref->{name} // '', $context) }
+  elsif ($type eq 'ref/resource') {
+    $primitive = $self->_find('resource_templates', 'uri_template', $ref->{uri} // '', $context);
+  }
+  _invalid_params('Completion reference not found') unless $primitive;
+  $self->_check_scope($primitive, $context);
+
+  my $args = ref $extra->{arguments} eq 'HASH' ? $extra->{arguments} : {};
+  return $primitive->complete($name, $value, $args, $context);
 }
 
-sub _jsonrpc_error ($code, $message, $id = undef, $data = undef) {
-  my $error = {code => $code, message => $message};
-  $error->{data} = $data if defined $data;
-  return {jsonrpc => '2.0', id => $id, error => $error};
+sub _handle_discover ($self, $params, $id, $context) {
+  my $notify = $context->transport->can_notify;
+  my $skills = $self->_has('skills');
+
+  my $capabilities = {extensions => {%{$self->extensions}, $skills ? ('io.modelcontextprotocol/skills' => {}) : ()}};
+  $capabilities->{$_}                   = {$notify ? (listChanged => true) : ()} for @{$self->_kinds};
+  $capabilities->{resources}{subscribe} = true if $capabilities->{resources} && $notify;
+  $capabilities->{completions}          = {}
+    if (grep { keys %{$_->completions} } @{$self->prompts}, @{$self->resource_templates})
+    || (grep { $self->has_subscribers($_) } qw(prompts resource_templates));
+
+  my $result = {supportedVersions => SUPPORTED_VERSIONS, capabilities => $capabilities};
+  if (defined(my $instructions = $self->instructions)) { $result->{instructions} = $instructions }
+  return $result, _cache_hints($self->cache_ttl, $self->cache_scope);
 }
 
-sub _jsonrpc_response ($self, $result, $id = undef, $hints = undef) {
+sub _handle_listen ($self, $params, $id, $context) {
+  _method_not_found('subscriptions/listen') unless $context->transport->can_notify;
+  my $filter = $params->{notifications} // {};
+  _invalid_params('Invalid notifications') unless ref $filter eq 'HASH';
+
+  # Updates would reveal resources the caller is not allowed to read
+  my $finder       = $self->_resource_finder($context);
+  my $subscription = MCP::Server::Subscription->new(id => $id, notifications => $filter);
+  return $subscription->filter_resources(sub ($uri) {
+    return undef unless my $resource = $finder->($uri);
+    return $context->has_scope(@{$resource->scopes});
+  });
+}
+
+sub _handle_prompts_get ($self, $params, $id, $context) {
+  my $name = $params->{name}      // '';
+  my $args = $params->{arguments} // {};
+  _invalid_params("Prompt '$name' not found") unless my $prompt = $self->_find('prompts', 'name', $name, $context);
+  $self->_check_scope($prompt, $context);
+  _invalid_params('Invalid arguments') if ref $args ne 'HASH' || $prompt->validate_input($args);
+
+  $self->_state($context, $params, 'prompts/get', $name);
+  return $prompt->call($args, $context);
+}
+
+sub _handle_request ($self, $request, $id, $context) {
+  $context->transport->prepare_request($request, $context);
+  my ($result, $hints) = $self->_dispatch($request, $id, $context);
+
+  my $respond = sub ($result) { $self->_response($result, $hints, $id, $context) };
+  return $respond->($result) unless blessed $result;
+  return $result             unless $result->isa('Mojo::Promise');
+  return $result->then($respond)->catch(sub ($err) {
+    $self->_error($err, $id, $context);
+  });
+}
+
+sub _handle_resources_read ($self, $params, $id, $context) {
+  my $uri = $params->{uri} // '';
+  _invalid_params("Resource '$uri' not found") unless my $resource = $self->_resource_finder($context)->($uri);
+  $self->_check_scope($resource, $context);
+
+  my $is_retry = $self->_state($context, $params, 'resources/read', $uri);
+  return scalar $resource->call($context), $is_retry ? undef : $resource->cache_hints;
+}
+
+sub _handle_skills_get ($self, $params, $id, $context) {
+  my $uri = $params->{uri} // '';
+  _invalid_params("Skill '$uri' not found") unless my $skill = $self->_find('skills', 'uri', $uri, $context);
+  $self->_check_scope($skill, $context);
+  return {skill => $skill->entry}, $skill->cache_hints;
+}
+
+sub _handle_tools_call ($self, $params, $id, $context) {
+  my $name = $params->{name}      // '';
+  my $args = $params->{arguments} // {};
+  _invalid_params("Tool '$name' not found") unless my $tool = $self->_find('tools', 'name', $name, $context);
+  $self->_check_scope($tool, $context);
+  $context->transport->validate_tool_call($tool, $args, $context);
+  _invalid_params('Invalid arguments') unless ref $args eq 'HASH';
+
+  # Arguments that fail the input schema are tool execution errors, so the model can correct them
+  return $tool->text_result("Invalid arguments for tool '$name'", 1) if $tool->validate_input($args);
+
+  $self->_state($context, $params, 'tools/call', $name);
+  return $tool->call($args, $context);
+}
+
+# The events can add primitives for some callers
+sub _has ($self, $kind) { return @{$self->$kind} || $self->has_subscribers($kind) }
+
+sub _invalid_params ($message, %attrs) { MCP::Exception->throw_error(INVALID_PARAMS, $message, %attrs) }
+
+# Templates and skills are resources too
+sub _kinds ($self) {
+  my @kinds = grep { $self->_has($_) } qw(prompts tools);
+  push @kinds, 'resources' if grep { $self->_has($_) } qw(resources resource_templates skills);
+  return \@kinds;
+}
+
+sub _list ($self, $kind, $field, $context) {
+  my $all    = $self->_primitives($kind, $context);
+  my @listed = grep { $context->has_scope(@{$_->scopes}) } @$all;
+  my $ttl    = min(map { $_->cache_ttl } @listed) // 0;
+
+  my $is_private = $self->has_subscribers($kind) || grep { @{$_->scopes} } @$all;
+  return {$field => [map { $_->entry } @listed]}, _cache_hints($ttl, $is_private ? 'private' : 'public');
+}
+
+sub _method_not_found ($method) {
+  MCP::Exception->throw_error(METHOD_NOT_FOUND, "Method '$method' not found", status => 404);
+}
+
+sub _notify ($self, $method, $params = {}) {
+  return scalar grep { $_->notify($method, $params) } @{$self->subscriptions};
+}
+
+sub _prepare_context ($params, $context) {
+  my $meta = $params->{_meta} // {};
+
+  my ($version, $capabilities, $info) = @$meta{(META_PROTOCOL_VERSION, META_CLIENT_CAPABILITIES, META_CLIENT_INFO)};
+  _invalid_params('Missing protocol version', status => 400) unless defined $version;
+  MCP::Exception->throw_error(
+    UNSUPPORTED_PROTOCOL_VERSION, "Unsupported protocol version '$version'",
+    data   => {supported => SUPPORTED_VERSIONS, requested => $version},
+    status => 400
+  ) unless grep { $_ eq $version } @{(SUPPORTED_VERSIONS)};
+  _invalid_params('Missing client capabilities', status => 400) unless ref $capabilities eq 'HASH';
+  _invalid_params('Invalid client info',         status => 400) unless ref($info // {}) eq 'HASH';
+
+  $context->protocol_version($version)->client_capabilities($capabilities)->client_info($info);
+  $context->log_level($meta->{+META_LOG_LEVEL})->progress_token($meta->{progressToken});
+}
+
+sub _primitives ($self, $kind, $context) {
+  my $primitives = [@{$self->$kind}];
+  $self->emit($kind, $primitives, $context);
+  return $primitives;
+}
+
+sub _resource_finder ($self, $context) {
+  my %primitives;
+  my $all = sub ($kind) { @{$primitives{$kind} //= $self->_primitives($kind, $context)} };
+  return sub ($uri) {
+    my $resource = first { $_->uri eq $uri } $all->('resources');
+    return $resource if $resource;
+    for my $primitive ($all->('skills'), $all->('resource_templates')) {
+      if ($resource = $primitive->match($uri)) { return $resource }
+    }
+    return undef;
+  };
+}
+
+sub _response ($self, $result, $hints, $id, $context) {
+  if (my $requests = $result->{inputRequests}) {
+    my $missing = $context->missing_capabilities($requests);
+    MCP::Exception->throw_error(
+      MISSING_CLIENT_CAPABILITY, 'Missing required client capability',
+      data   => {requiredCapabilities => $missing},
+      status => 400
+    ) if keys %$missing;
+  }
+
   my $type = $result->{resultType} // 'complete';
   my %new  = (%$result, ($hints && $type eq 'complete' ? %$hints : ()), resultType => $type);
   $new{_meta} = {%{$result->{_meta} // {}}, META_SERVER_INFO() => {name => $self->name, version => $self->version}};
   return {jsonrpc => '2.0', id => $id, result => \%new};
-}
-
-sub _list_cache_hints ($self, $event, $all, $listed) {
-  my $private = $self->has_subscribers($event) || grep { @{$_->scopes} } @$all;
-  return _cache_hints(min(map { $_->cache_ttl } @$listed) // 0, $private ? 'private' : 'public');
-}
-
-sub _missing_capabilities ($requests, $declared) {
-  my $missing = {};
-  for my $request (values %$requests) {
-    my $method = $request->{method} // '';
-    my $params = $request->{params} // {};
-
-    if ($method eq 'elicitation/create') {
-      my $mode      = $params->{mode} // 'form';
-      my $supported = $declared->{elicitation};
-
-      # No modes at all is the same as only form mode
-      next if $supported && ($supported->{$mode} || ($mode eq 'form' && !$supported->{url}));
-      $missing->{elicitation}{$mode} = {};
-    }
-    elsif ($method eq 'roots/list') { $missing->{roots} = {} unless $declared->{roots} }
-    elsif ($method eq 'sampling/createMessage') {
-      my $supported = $declared->{sampling};
-      $missing->{sampling} //= {} unless $supported;
-      $missing->{sampling}{tools} = {} if ($params->{tools} || $params->{toolChoice}) && !($supported // {})->{tools};
-    }
-  }
-  return $missing;
-}
-
-sub _primitive_cache_hints ($primitive) {
-  return _cache_hints($primitive->cache_ttl, @{$primitive->scopes} ? 'private' : $primitive->cache_scope);
-}
-
-sub _prompts ($self, $context) {
-  my $prompts = [@{$self->prompts}];
-  $self->emit('prompts', $prompts, $context);
-  return $prompts;
-}
-
-sub _resource_templates ($self, $context) {
-  my $templates = [@{$self->resource_templates}];
-  $self->emit('resource_templates', $templates, $context);
-  return $templates;
-}
-
-sub _resources ($self, $context) {
-  my $resources = [@{$self->resources}];
-  $self->emit('resources', $resources, $context);
-  return $resources;
-}
-
-sub _respond ($self, $result, $id, $context, $hints = undef) {
-  return $self->_result($result, $id, $context, $hints) unless blessed($result) && $result->isa('Mojo::Promise');
-  return $result->then(sub { $self->_result($_[0], $id, $context, $hints) })
-    ->catch(sub { $self->_internal_error($context, $id, $_[0]) });
-}
-
-sub _result ($self, $result, $id, $context, $hints) {
-
-  # Only resources can turn out to not exist after they have been called
-  return _jsonrpc_error(INVALID_PARAMS, 'Resource not found', $id) unless defined $result;
-
-  if (my $requests = $result->{inputRequests}) {
-    my $missing = _missing_capabilities($requests, $context->client_capabilities // {});
-    if (keys %$missing) {
-      $context->status(400);
-      my $data = {requiredCapabilities => $missing};
-      return _jsonrpc_error(MISSING_CLIENT_CAPABILITY, 'Missing required client capability', $id, $data);
-    }
-  }
-  return $self->_jsonrpc_response($result, $id, $hints);
-}
-
-sub _skills ($self, $context) {
-  my $skills = [@{$self->skills}];
-  $self->emit('skills', $skills, $context);
-  return $skills;
 }
 
 sub _state ($self, $context, $params, @binding) {
@@ -527,10 +367,16 @@ sub _state ($self, $context, $params, @binding) {
   return $context->input_responses || defined $context->raw_request_state ? 1 : 0;
 }
 
-sub _tools ($self, $context) {
-  my $tools = [@{$self->tools}];
-  $self->emit('tools', $tools, $context);
-  return $tools;
+sub _validate_request ($request) {
+  my $error = sub ($code, $message) { MCP::Exception->throw_error($code, $message, status => 400) };
+  $error->(PARSE_ERROR, 'Invalid JSON-RPC request') unless ref $request eq 'HASH';
+
+  my ($id, $method, $params) = @$request{qw(id method params)};
+  $error->(INVALID_REQUEST, 'Invalid JSON-RPC id') if ref $id;
+  $error->(INVALID_REQUEST, 'Missing JSON-RPC method') unless $method;
+  $error->(INVALID_REQUEST, 'Invalid JSON-RPC method') if ref $method;
+  $error->(INVALID_REQUEST, 'Invalid JSON-RPC parameters') if ref($params          // {}) ne 'HASH';
+  $error->(INVALID_PARAMS,  'Invalid request metadata')    if ref($params->{_meta} // {}) ne 'HASH';
 }
 
 1;
@@ -720,19 +566,19 @@ secret everywhere. Use at least 32 bytes from a cryptographically secure source,
 How long the request state of an C<input_required> result stays valid, in seconds. Defaults to C<300>, and should be
 no longer than a client plausibly needs to gather the requested input.
 
+=head2 subscriptions
+
+  my $subscriptions = $server->subscriptions;
+  $server           = $server->subscriptions([]);
+
+Active L<MCP::Server::Subscription> objects of this process.
+
 =head2 tools
 
   my $tools = $server->tools;
   $server   = $server->tools([MCP::Tool->new]);
 
 An array reference containing registered tools.
-
-=head2 transport
-
-  my $transport = $server->transport;
-  $server       = $server->transport(MCP::Server::Transport::HTTP->new);
-
-The transport layer used by the server, such as L<MCP::Server::Transport::HTTP> or L<MCP::Server::Transport::Stdio>.
 
 =head2 version
 
@@ -744,6 +590,12 @@ The version of the server.
 =head1 METHODS
 
 L<MCP::Server> inherits all methods from L<Mojo::EventEmitter> and implements the following new ones.
+
+=head2 add_subscription
+
+  $server = $server->add_subscription($subscription);
+
+Start sending notifications to an L<MCP::Server::Subscription>, beginning with the acknowledgement. Used by transports.
 
 =head2 handle
 
@@ -757,15 +609,15 @@ stream. Notifications yield C<undef>.
 
   my $bool = $server->notify_list_changed('tools');
 
-Broadcast a C<notifications/$kind/list_changed> JSON-RPC notification to all connected clients. Returns true on
-success, or C<undef> if no notification could be delivered.
+Send a C<notifications/$kind/list_changed> JSON-RPC notification to all clients that subscribed to it. Returns the number
+of L</"subscriptions"> that have been notified.
 
 =head2 notify_resource_updated
 
   my $bool = $server->notify_resource_updated('file:///path/to/resource.txt');
 
 Send a C<notifications/resources/updated> JSON-RPC notification to all clients that subscribed to the resource with
-this URI. Returns true on success, or C<undef> if no notification could be delivered.
+this URI. Returns the number of L</"subscriptions"> that have been notified.
 
 =head2 oauth_metadata
 
@@ -789,6 +641,12 @@ skills.
   );
 
 Register a new prompt with the server.
+
+=head2 remove_subscription
+
+  $server = $server->remove_subscription($subscription);
+
+Stop sending notifications to an L<MCP::Server::Subscription>. Used by transports.
 
 =head2 resource
 

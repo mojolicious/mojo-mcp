@@ -3,9 +3,13 @@ use Mojo::Base -base, -signatures;
 
 has 'server';
 
-sub notifications ($self) {1}
+sub can_notify ($self) {0}
 
-sub validate_tool_call ($self, $tool, $args, $context) {undef}
+sub handle_notification ($self, $notification, $context) { }
+
+sub prepare_request ($self, $request, $context) { }
+
+sub validate_tool_call ($self, $tool, $args, $context) { }
 
 1;
 
@@ -13,7 +17,7 @@ sub validate_tool_call ($self, $tool, $args, $context) {undef}
 
 =head1 NAME
 
-MCP:Transport - Transport base class
+MCP::Server::Transport - Transport base class
 
 =head1 SYNOPSIS
 
@@ -41,18 +45,34 @@ The server instance that this transport is associated with.
 
 L<MCP::Server::Transport> implements the following methods.
 
-=head2 notifications
+=head2 can_notify
 
-  my $bool = $transport->notifications;
+  my $bool = $transport->can_notify;
 
-True when the transport can push server-to-client notifications outside an in-flight response.
+Returns true if the transport can send notifications that do not belong to a request. It will then receive
+L<MCP::Server::Subscription> objects from L<MCP::Server/"handle">, which need a
+L<stream|MCP::Server::Subscription/"stream"> before they are passed to L<MCP::Server/"add_subscription">. Defaults to
+false.
+
+=head2 handle_notification
+
+  $transport->handle_notification($notification, $context);
+
+Called by L<MCP::Server/"handle"> for every notification from a client. Does nothing by default.
+
+=head2 prepare_request
+
+  $transport->prepare_request($request, $context);
+
+Called by L<MCP::Server/"handle"> for every request, after its structure has been validated and before anything else
+happens. Can throw an L<MCP::Exception> to reject the request. Does nothing by default.
 
 =head2 validate_tool_call
 
-  my $message = $transport->validate_tool_call($tool, $args, $context);
+  $transport->validate_tool_call($tool, $args, $context);
 
-Returns an error message if the transport has a reason to reject a tool call, such as headers that do not match the
-arguments. Always returns C<undef> by default.
+Called by L<MCP::Server/"handle"> before an L<MCP::Tool> is called. Can throw an L<MCP::Exception> to reject the call.
+Does nothing by default.
 
 =head1 SEE ALSO
 

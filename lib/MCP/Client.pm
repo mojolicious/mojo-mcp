@@ -2,15 +2,13 @@ package MCP::Client;
 use Mojo::Base 'Mojo::EventEmitter', -signatures;
 
 use Carp           qw(carp croak);
-use List::Util     qw(first reduce);
+use List::Util     qw(first);
 use MCP::Constants qw(HEADER_MISMATCH META_CLIENT_CAPABILITIES META_CLIENT_INFO META_PROTOCOL_VERSION),
   qw(PROTOCOL_VERSION SUPPORTED_VERSIONS UNSUPPORTED_PROTOCOL_VERSION);
+use MCP::Headers qw(encode_header name_header param_headers);
 use MCP::Tool;
-use Mojo::JSON qw(from_json to_json);
-use Mojo::Util qw(b64_encode encode);
+use Mojo::JSON qw(from_json);
 use Mojo::UserAgent;
-
-use constant NAMES => {'prompts/get' => 'name', 'resources/read' => 'uri', 'tools/call' => 'name'};
 
 has capabilities     => sub { {} };
 has headers          => sub { {} };
@@ -35,36 +33,34 @@ sub build_request ($self, $method, $params = {}) {
 }
 
 sub call_tool ($self, $name, $args = {}, $options = {}) {
-  my $request = $self->build_request('tools/call', {name => $name, arguments => $args, %{_retry($options)}});
-  return _result($self->send_request($request));
+  return $self->_request('tools/call', {name => $name, arguments => $args, %{_retry($options)}});
 }
 
 sub complete ($self, $ref, $name, $value, $args = {}) {
   my $params = {ref => $ref, argument => {name => $name, value => $value}, context => {arguments => $args}};
-  return _result($self->send_request($self->build_request('completion/complete', $params)));
+  return $self->_request('completion/complete', $params);
 }
 
-sub discover ($self) { _result($self->send_request($self->build_request('server/discover'))) }
+sub discover ($self) { $self->_request('server/discover') }
 
 sub get_prompt ($self, $name, $args = {}, $options = {}) {
-  my $request = $self->build_request('prompts/get', {name => $name, arguments => $args, %{_retry($options)}});
-  return _result($self->send_request($request));
+  return $self->_request('prompts/get', {name => $name, arguments => $args, %{_retry($options)}});
 }
 
-sub get_skill ($self, $uri) { _result($self->send_request($self->build_request('skills/get', {uri => $uri}))) }
+sub get_skill ($self, $uri) { $self->_request('skills/get', {uri => $uri}) }
 
-sub list_prompts ($self) { _result($self->send_request($self->build_request('prompts/list'))) }
+sub list_prompts ($self) { $self->_request('prompts/list') }
 
 sub list_resource_templates ($self) {
-  return _result($self->send_request($self->build_request('resources/templates/list')));
+  return $self->_request('resources/templates/list');
 }
 
-sub list_resources ($self) { _result($self->send_request($self->build_request('resources/list'))) }
+sub list_resources ($self) { $self->_request('resources/list') }
 
-sub list_skills ($self) { _result($self->send_request($self->build_request('skills/list'))) }
+sub list_skills ($self) { $self->_request('skills/list') }
 
 sub list_tools ($self) {
-  my $result = _result($self->send_request($self->build_request('tools/list')));
+  my $result = $self->_request('tools/list');
 
   my @tools;
   $self->{tools} = {};
@@ -82,24 +78,14 @@ sub list_tools ($self) {
 }
 
 sub listen ($self, $filter, $cb) {
-  my $request = $self->build_request('subscriptions/listen', {notifications => $filter});
-  my $ua      = $self->ua;
-  my $tx      = $ua->build_tx(POST => $self->url => $self->_headers($request) => json => $request);
-
-  $tx->res->content->on(
-    sse => sub ($content, $event = undef) {
-      return unless $event && $event->{text} && (my $message = eval { from_json($event->{text}) });
-      $tx->res->error({message => 'Interrupted'}) unless $cb->($message);
-    }
-  );
-  $ua->start($tx);
-
+  my $request  = $self->build_request('subscriptions/listen', {notifications => $filter});
+  my $response = _response($self->_start($request, $cb));
+  _result($response) if $response;
   return 1;
 }
 
 sub read_resource ($self, $uri, $options = {}) {
-  my $request = $self->build_request('resources/read', {uri => $uri, %{_retry($options)}});
-  return _result($self->send_request($request));
+  return $self->_request('resources/read', {uri => $uri, %{_retry($options)}});
 }
 
 sub send_request ($self, $request) {
@@ -118,11 +104,6 @@ sub send_request ($self, $request) {
   return $self->_send($request);
 }
 
-sub _encode_header ($value) {
-  return $value if $value =~ /^[\x20-\x7e]*\z/ && $value !~ /^\x20|\x20\z|^=\?base64\?.*\?=\z/;
-  return '=?base64?' . b64_encode(encode('UTF-8', $value), '') . '?=';
-}
-
 sub _error_code ($res) {
   return 0 unless ref $res eq 'HASH' && ref(my $error = $res->{error}) eq 'HASH';
   return $error->{code} // 0;
@@ -133,12 +114,10 @@ sub _headers ($self, $request) {
     %{$self->headers},
     Accept                 => 'application/json, text/event-stream',
     'Content-Type'         => 'application/json',
-    'MCP-Protocol-Version' => $request->{params}{_meta}{+META_PROTOCOL_VERSION} // $self->protocol_version,
+    'MCP-Protocol-Version' => ($request->{params}{_meta} // {})->{+META_PROTOCOL_VERSION} // $self->protocol_version,
     'Mcp-Method'           => $request->{method}
   };
-  if (my $key = NAMES->{$request->{method}}) {
-    $headers->{'Mcp-Name'} = _encode_header($request->{params}{$key} // '');
-  }
+  if (defined(my $name = name_header($request))) { $headers->{'Mcp-Name'} = encode_header($name) }
   return {%$headers, %{$self->_param_headers($request)}};
 }
 
@@ -146,19 +125,27 @@ sub _param_headers ($self, $request) {
   my $params = $request->{params};
   return {} unless $request->{method} eq 'tools/call' && (my $tool = $self->{tools}{$params->{name} // ''});
 
-  my $headers = {};
-  for my $param (@{$tool->header_params}) {
-    my $value = reduce { ref $a eq 'HASH' ? $a->{$b} : undef } $params->{arguments}, @{$param->{path}};
-    next unless defined $value;
-    $headers->{"Mcp-Param-$param->{name}"} = _encode_header($param->{type} eq 'boolean' ? to_json($value) : "$value");
-  }
-  return $headers;
+  my @params = grep { defined $_->{value} } @{param_headers($tool, $params->{arguments})};
+  return {map { $_->{name} => encode_header($_->{value}) } @params};
 }
 
 sub _renegotiate ($res) {
   return undef unless _error_code($res) == UNSUPPORTED_PROTOCOL_VERSION;
   my %supported = map { $_ => 1 } @{($res->{error}{data} // {})->{supported} // []};
   return first { $supported{$_} } @{(SUPPORTED_VERSIONS)};
+}
+
+sub _request ($self, @args) { return _result($self->send_request($self->build_request(@args))) }
+
+sub _response ($tx) {
+  my $json = $tx->res->json;
+  return $json unless my $err = $tx->error;
+  return undef if $err->{message} eq 'Interrupted';
+
+  # Protocol errors can have an error status too
+  return $json                                   if _error_code($json);
+  croak "$err->{code} response: $err->{message}" if $err->{code};
+  croak "Connection error: $err->{message}";
 }
 
 sub _result ($res) {
@@ -175,34 +162,31 @@ sub _retry ($options) {
 }
 
 sub _send ($self, $request) {
+  my $id = $request->{id};
+  my $response;
+  my $tx = $self->_start(
+    $request,
+    sub ($message) {
+      return $self->emit(notification => $message) unless defined $id && ($message->{id} // '') eq $id;
+      $response = $message;
+      return undef;
+    }
+  );
+  return $response // _response($tx);
+}
+
+sub _start ($self, $request, $cb) {
   my $ua = $self->ua;
   my $tx = $ua->build_tx(POST => $self->url => $self->_headers($request) => json => $request);
 
-  # SSE handling
-  my $id = $request->{id};
-  my $response;
   $tx->res->content->on(
     sse => sub ($content, $event = undef) {
-      return unless $event && $event->{text} && (my $res = eval { from_json($event->{text}) });
-      return $self->emit(notification => $res) unless defined($res->{id}) && defined($id) && $res->{id} eq $id;
-      $response = $res;
-      $tx->res->error({message => 'Interrupted'});
+      return unless $event && $event->{text} && (my $message = eval { from_json($event->{text}) });
+      $tx->res->error({message => 'Interrupted'}) unless $cb->($message);
     }
   );
 
-  $tx = $ua->start($tx);
-
-  # Request or notification accepted without a response
-  return undef if $tx->res->code eq '202';
-
-  if (my $err = $tx->error) {
-    return $response                               if $err->{message} eq 'Interrupted';
-    return $tx->res->json                          if $err->{code} && $tx->res->json;
-    croak "$err->{code} response: $err->{message}" if $err->{code};
-    croak "Connection error: $err->{message}";
-  }
-
-  return $tx->res->json;
+  return $ua->start($tx);
 }
 
 1;
@@ -412,7 +396,7 @@ warning, as the protocol requires.
 
 Open a C<subscriptions/listen> stream for the requested notification types and block, invoking the callback for
 every message the server sends, starting with the acknowledgement. Returning a false value from the callback closes
-the stream. Only servers configured with C<< streaming => 1 >> support this.
+the stream. Only servers configured with C<< streaming => 1 >> support this, throws an exception if the request fails.
 
 =head2 read_resource
 

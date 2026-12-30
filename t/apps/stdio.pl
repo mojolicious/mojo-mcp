@@ -19,7 +19,7 @@ $server->tool(
   input_schema => {type => 'object', properties => {msg => {type => 'string'}}, required => ['msg']},
   code         => sub ($tool, $args) {
     my $promise = Mojo::Promise->new;
-    Mojo::IOLoop->timer(0.5 => sub { $promise->resolve("Echo (async): $args->{msg}") });
+    Mojo::IOLoop->timer(0.1 => sub { $promise->resolve("Echo (async): $args->{msg}") });
     return $promise;
   }
 );
@@ -65,6 +65,36 @@ $server->tool(
   description => 'Throw an exception',
   code        => sub ($tool, $args) {
     die "kaboom\n";
+  }
+);
+my $cancelled = 0;
+$server->tool(
+  name        => 'forever',
+  description => 'Only finish after it has been cancelled',
+  code        => sub ($tool, $args) {
+    my $promise = Mojo::Promise->new;
+    $tool->context->on(
+      cancelled => sub ($context) {
+        $cancelled++;
+        $promise->resolve('too late');
+      }
+    );
+    return $promise;
+  }
+);
+$server->tool(name => 'cancelled', description => 'Number of cancelled calls', code => sub ($tool, $args) {$cancelled});
+$server->tool(
+  name        => 'version',
+  description => 'Protocol version of the request',
+  code        => sub ($tool, $args) { $tool->context->protocol_version }
+);
+$server->tool(
+  name        => 'wait',
+  description => 'Block until a promise is settled',
+  code        => sub ($tool, $args) {
+    my $result = 'not settled';
+    Mojo::Promise->timer(0.1)->then(sub { $result = 'settled' })->wait;
+    return $result;
   }
 );
 
