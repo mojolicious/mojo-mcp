@@ -1,4 +1,6 @@
 
+1.01  unreleased
+
 1.00  2026-12-30
   - Tool arguments that do not match the input schema are now reported as a tool execution error with isError set, as
     the specification requires, instead of an INVALID_PARAMS error, so the model can correct them. Arguments that are
