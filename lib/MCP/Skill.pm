@@ -22,7 +22,7 @@ sub directory ($self, $uri) {
   my %children;
   for my $file (grep { index($_, "$uri/") == 0 } keys %{$self->{files} // {}}) {
     my ($name, $is_dir) = substr($file, length "$uri/") =~ m!^([^/]+)(/?)!;
-    $children{"$uri/$name"} = $is_dir ? _directory("$uri/$name") : $self->match($file);
+    $children{"$uri/$name"} = $is_dir ? _directory("$uri/$name") : $self->_resource($file);
   }
   return keys %children ? [map { $children{$_}->entry } sort keys %children] : undef;
 }
@@ -35,6 +35,10 @@ sub entry ($self) {
   my $meta  = $self->meta;
   $entry->{_meta} = $meta if keys %$meta;
   return $entry;
+}
+
+sub files ($self) {
+  return [map { $self->_resource($_) } sort keys %{$self->{files} // {}}];
 }
 
 sub load ($self) {
@@ -70,24 +74,6 @@ sub load ($self) {
   return $self->frontmatter($frontmatter);
 }
 
-sub match ($self, $uri) {
-  return undef unless my $file = ($self->{files} // {})->{$uri};
-
-  my $content     = $file->{content};
-  my $frontmatter = $uri eq $self->uri ? $self->frontmatter : {};
-  return MCP::Resource->new(
-    cache_scope => $self->cache_scope,
-    cache_ttl   => $self->cache_ttl,
-    code        => sub ($resource) { decode('UTF-8', $content) // $resource->binary_resource($content) },
-    description => $frontmatter->{description},
-    mime_type   => $file->{mime_type},
-    name        => $frontmatter->{name} // _name($uri),
-    scopes      => $self->scopes,
-    size        => length $content,
-    uri         => $uri
-  );
-}
-
 sub uri ($self) { $self->_root . '/SKILL.md' }
 
 sub _directory ($uri) {
@@ -109,6 +95,23 @@ sub _parse ($file) {
   return $docs[0];
 }
 
+sub _resource ($self, $uri) {
+  my $file        = $self->{files}{$uri};
+  my $content     = $file->{content};
+  my $frontmatter = $uri eq $self->uri ? $self->frontmatter : {};
+  return MCP::Resource->new(
+    cache_scope => $self->cache_scope,
+    cache_ttl   => $self->cache_ttl,
+    code        => sub ($resource) { decode('UTF-8', $content) // $resource->binary_resource($content) },
+    description => $frontmatter->{description},
+    mime_type   => $file->{mime_type},
+    name        => $frontmatter->{name} // _name($uri),
+    scopes      => $self->scopes,
+    size        => length $content,
+    uri         => $uri
+  );
+}
+
 sub _root ($self) { 'skill://' . ($self->frontmatter->{name} // '') }
 
 1;
@@ -127,8 +130,8 @@ MCP::Skill - Skill container
 
 =head1 DESCRIPTION
 
-L<MCP::Skill> is a container for L<Agent Skills|https://agentskills.io>, served with the
-L<Skills extension|https://modelcontextprotocol.io/extensions/skills/overview> of the Model Context Protocol. A skill is
+L<MCP::Skill> is a container for L<Agent Skills|https://agentskills.io>, served with
+L<MCP::Server::Extension::Skills>. A skill is
 a directory with a C<SKILL.md> file containing instructions for the model, and optional supporting files.
 
 Note that this module is B<EXPERIMENTAL> and might change without warning, because the extension is still in beta!
@@ -169,20 +172,20 @@ C<undef> if there is no such directory. Directories have the MIME type C<inode/d
 
 Description of the skill in the format used by the protocol, with the digest and size of every file.
 
+=head2 files
+
+  my $resources = $skill->files;
+
+All files as L<MCP::Resource> objects, with the scopes and cache hints of the skill, in an array reference.
+
 =head2 load
 
   $skill = $skill->load;
 
 Load all files from L</"path"> into memory, except for hidden ones, or throw an exception if this is not a valid skill.
-Changes made to the files later on are not picked up until this method is called again.
+Changes made to the files later on are not picked up.
 
 The directory needs to have the same name as the skill, and may contain up to C<512> files with a total size of 16MiB.
-
-=head2 match
-
-  my $resource = $skill->match('skill://code-review/SKILL.md');
-
-Returns a new L<MCP::Resource> object for the file with the given URI, or C<undef> if there is no such file.
 
 =head2 uri
 

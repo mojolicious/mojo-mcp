@@ -145,8 +145,8 @@ Icons a client may display for this primitive, as an array reference. Defaults t
   my $meta   = $primitive->meta;
   $primitive = $primitive->meta({'com.example/category' => 'maintenance'});
 
-Additional metadata to list this primitive with, sent as C<_meta>. Extensions use this to attach their own information.
-Defaults to an empty hash reference.
+Additional metadata to list this primitive with, sent as C<_meta>, and for resources also together with the content.
+Extensions use this to attach their own information. Defaults to an empty hash reference.
 
 =head2 scopes
 

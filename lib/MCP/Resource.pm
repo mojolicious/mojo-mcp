@@ -13,10 +13,7 @@ has name        => 'resource';
 has 'size';
 has uri => 'file://unknown';
 
-sub binary_resource ($self, $data) {
-  my $result = {contents => [{uri => $self->uri, mimeType => $self->mime_type, blob => b64_encode($data, '')}]};
-  return $result;
-}
+sub binary_resource ($self, $data) { return $self->_contents(blob => b64_encode($data, '')) }
 
 sub call ($self, $context) { return $self->_call($context) }
 
@@ -26,9 +23,12 @@ sub entry ($self) {
   return $self->_entry($info, %optional);
 }
 
-sub text_resource ($self, $text) {
-  my $result = {contents => [{uri => $self->uri, mimeType => $self->mime_type, text => $self->_text($text)}]};
-  return $result;
+sub text_resource ($self, $text) { return $self->_contents(text => $self->_text($text)) }
+
+sub _contents ($self, %contents) {
+  my $meta = $self->meta;
+  $contents{_meta} = $meta if keys %$meta;
+  return {contents => [{%contents, uri => $self->uri, mimeType => $self->mime_type}]};
 }
 
 sub _type_check ($self, $result) {

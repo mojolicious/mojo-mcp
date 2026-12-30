@@ -89,9 +89,6 @@ subtest 'Capabilities' => sub {
   $server->on($_ => sub { }) for qw(prompts resources tools);
   is_deeply $capabilities->($server),
     {completions => {}, extensions => {}, prompts => {}, resources => {}, tools => {}}, 'primitives added by events';
-  $server->on(skills => sub { });
-  is_deeply $capabilities->($server)->{extensions}, {'io.modelcontextprotocol/skills' => {directoryRead => true}},
-    'skills extension';
 };
 
 subtest 'Discovery' => sub {

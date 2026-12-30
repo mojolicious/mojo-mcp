@@ -319,7 +319,7 @@ $server->prompt(
   }
 );
 
-$server->skill(path => curfile->dirname->sibling('t', 'skills', 'code-review'));
+$server->extension('Skills')->skill(path => curfile->dirname->sibling('t', 'skills', 'code-review'));
 
 any '/mcp' => $server->to_action({streaming => 1});
 app->start;

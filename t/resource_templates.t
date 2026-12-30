@@ -122,4 +122,15 @@ subtest 'Per-caller templates' => sub {
   $server->unsubscribe(resource_templates => $cb);
 };
 
+subtest 'Metadata' => sub {
+  my $server = MCP::Server->new;
+  $server->resource_template(
+    uri_template => 'meta://{name}',
+    meta         => {'com.example/foo' => 'bar'},
+    code         => sub ($resource, $args) { $resource->binary_resource($args->{name}) }
+  );
+  my $contents = MCP::Client->new(server => $server)->read_resource('meta://test')->{contents};
+  is_deeply $contents->[0]{_meta}, {'com.example/foo' => 'bar'}, 'sent with the content';
+};
+
 done_testing;

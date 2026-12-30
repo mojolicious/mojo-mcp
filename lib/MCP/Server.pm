@@ -1,11 +1,13 @@
 package MCP::Server;
 use Mojo::Base 'MCP::Implementation', -signatures;
 
-use Crypt::PRNG qw(random_bytes);
-use List::Util  qw(first min);
-use Mojo::JSON  qw(encode_json false true);
+use Carp         qw(croak);
+use Crypt::PRNG  qw(random_bytes);
+use List::Util   qw(first min);
+use Mojo::JSON   qw(encode_json false true);
+use Mojo::Loader qw(load_class);
 use Mojo::Log;
-use MCP::Constants qw(INSUFFICIENT_SCOPE INTERNAL_ERROR INVALID_PARAMS INVALID_REQUEST),
+use MCP::Constants qw(INTERNAL_ERROR INVALID_PARAMS INVALID_REQUEST),
   qw(META_CLIENT_CAPABILITIES META_CLIENT_INFO META_LOG_LEVEL META_PROTOCOL_VERSION META_SERVER_INFO),
   qw(METHOD_NOT_FOUND MISSING_CLIENT_CAPABILITY PARSE_ERROR SUPPORTED_VERSIONS UNSUPPORTED_PROTOCOL_VERSION);
 use MCP::Exception;
@@ -17,7 +19,6 @@ use MCP::Server::RequestState;
 use MCP::Server::Subscription;
 use MCP::Server::Transport::HTTP;
 use MCP::Server::Transport::Stdio;
-use MCP::Skill;
 use MCP::Tool;
 use Scalar::Util qw(blessed);
 
@@ -26,19 +27,16 @@ use constant LISTS => {
   'prompts/list'             => ['prompts',            'prompts'],
   'resources/list'           => ['resources',          'resources'],
   'resources/templates/list' => ['resource_templates', 'resourceTemplates'],
-  'skills/list'              => ['skills',             'skills'],
   'tools/list'               => ['tools',              'tools']
 };
 
 use constant METHODS => {
-  'completion/complete'      => '_handle_complete',
-  'prompts/get'              => '_handle_prompts_get',
-  'resources/directory/read' => '_handle_directory_read',
-  'resources/read'           => '_handle_resources_read',
-  'server/discover'          => '_handle_discover',
-  'skills/get'               => '_handle_skills_get',
-  'subscriptions/listen'     => '_handle_listen',
-  'tools/call'               => '_handle_tools_call'
+  'completion/complete'  => '_handle_complete',
+  'prompts/get'          => '_handle_prompts_get',
+  'resources/read'       => '_handle_resources_read',
+  'server/discover'      => '_handle_discover',
+  'subscriptions/listen' => '_handle_listen',
+  'tools/call'           => '_handle_tools_call'
 };
 
 has cache_scope => 'public';
@@ -50,16 +48,29 @@ has name               => 'PerlServer';
 has prompts            => sub { [] };
 has resource_templates => sub { [] };
 has resources          => sub { [] };
-has skills             => sub { [] };
 has state_secret       => sub { random_bytes(32) };
 has state_timeout      => 300;
 has subscriptions      => sub { [] };
 has tools              => sub { [] };
 
+sub add_method ($self, $name, $cb) {
+  croak qq{Method "$name" already exists} if LISTS->{$name} || METHODS->{$name} || $self->{methods}{$name};
+  $self->{methods}{$name} = $cb;
+  return $self;
+}
+
 sub add_subscription ($self, $subscription) {
   push @{$self->subscriptions}, $subscription;
   $subscription->stream->($subscription->acknowledgement);
   return $self;
+}
+
+sub extension ($self, $name, %args) {
+  my $class = first { _load_extension($_) } "MCP::Server::Extension::$name", $name;
+  croak qq{Extension "$name" missing, maybe you need to install it?} unless $class;
+  my $extension = $class->new(%args, server => $self);
+  $extension->register;
+  return $extension;
 }
 
 sub handle ($self, $request, $context) {
@@ -83,13 +94,18 @@ sub notify_resource_updated ($self, $uri) {
 
 sub oauth_metadata ($self, %args) {
   my %scopes;
-  for my $primitive (map {@$_} $self->tools, $self->prompts, $self->resources, $self->resource_templates, $self->skills)
-  {
+  for my $primitive (map {@$_} $self->tools, $self->prompts, $self->resources, $self->resource_templates) {
     $scopes{$_} = 1 for @{$primitive->scopes};
   }
   my $metadata = {%args};
   $metadata->{scopes_supported} //= [sort keys %scopes] if keys %scopes;
   return $metadata;
+}
+
+sub primitives ($self, $kind, $context) {
+  my $primitives = [@{$self->$kind}];
+  $self->emit($kind, $primitives, $context);
+  return $primitives;
 }
 
 sub prompt ($self, %args) {
@@ -112,12 +128,6 @@ sub resource_template ($self, %args) {
   my $template = MCP::ResourceTemplate->new(%args);
   push @{$self->resource_templates}, $template;
   return $template;
-}
-
-sub skill ($self, %args) {
-  my $skill = MCP::Skill->new(%args)->load;
-  push @{$self->skills}, $skill;
-  return $skill;
 }
 
 sub to_action ($self, $options = {}) {
@@ -151,12 +161,6 @@ sub _call_tool ($self, $tool, $args, $context) {
   return blessed $result ? $result->catch($failed) : $result;
 }
 
-sub _check_scope ($self, $primitive, $context) {
-  my $scopes = $primitive->scopes;
-  return if $context->has_scope(@$scopes);
-  MCP::Exception->throw_error(INSUFFICIENT_SCOPE, 'Insufficient scope', scopes => $scopes, status => 403);
-}
-
 sub _dispatch ($self, $request, $id, $context) {
   my $method = $request->{method};
   my $params = $request->{params} // {};
@@ -169,8 +173,9 @@ sub _dispatch ($self, $request, $id, $context) {
   }
   else { _prepare_context($params, $context) }
 
-  if (my $list    = LISTS->{$method})   { return $self->_list(@$list, $context) }
-  if (my $handler = METHODS->{$method}) { return $self->$handler($params, $id, $context) }
+  if (my $list    = LISTS->{$method})          { return $self->_list(@$list, $context) }
+  if (my $handler = METHODS->{$method})        { return $self->$handler($params, $id, $context) }
+  if (my $cb      = $self->{methods}{$method}) { return scalar $self->$cb($params, $context) }
   _method_not_found($method);
 }
 
@@ -187,7 +192,7 @@ sub _error ($self, $err, $id, $context) {
 }
 
 sub _find ($self, $kind, $field, $value, $context) {
-  return first { $_->$field eq $value } @{$self->_primitives($kind, $context)};
+  return first { $_->$field eq $value } @{$self->primitives($kind, $context)};
 }
 
 sub _handle_complete ($self, $params, $id, $context) {
@@ -202,27 +207,16 @@ sub _handle_complete ($self, $params, $id, $context) {
     $primitive = $self->_find('resource_templates', 'uri_template', $ref->{uri} // '', $context);
   }
   _invalid_params('Completion reference not found') unless $primitive;
-  $self->_check_scope($primitive, $context);
+  $context->require_scope(@{$primitive->scopes});
 
   my $args = ref $extra->{arguments} eq 'HASH' ? $extra->{arguments} : {};
   return $primitive->complete($name, $value, $args, $context);
-}
-
-sub _handle_directory_read ($self, $params, $id, $context) {
-  my $uri = $params->{uri} // '';
-  for my $skill (@{$self->_primitives('skills', $context)}) {
-    next unless my $entries = $skill->directory($uri);
-    $self->_check_scope($skill, $context);
-    return {resources => $entries}, $skill->cache_hints;
-  }
-  _invalid_params("Directory '$uri' not found");
 }
 
 sub _handle_discover ($self, $params, $id, $context) {
   my $notify = $context->transport->can_notify;
 
   my $capabilities = {extensions => {%{$self->extensions}}};
-  $capabilities->{extensions}{'io.modelcontextprotocol/skills'} = {directoryRead => true} if $self->_has('skills');
   $capabilities->{$_}                   = {$notify ? (listChanged => true) : ()} for @{$self->_kinds};
   $capabilities->{resources}{subscribe} = true if $capabilities->{resources} && $notify;
   $capabilities->{completions}          = {}
@@ -252,7 +246,7 @@ sub _handle_prompts_get ($self, $params, $id, $context) {
   my $name = $params->{name}      // '';
   my $args = $params->{arguments} // {};
   _invalid_params("Prompt '$name' not found") unless my $prompt = $self->_find('prompts', 'name', $name, $context);
-  $self->_check_scope($prompt, $context);
+  $context->require_scope(@{$prompt->scopes});
   _invalid_params('Invalid arguments') unless ref $args eq 'HASH' && $prompt->validate_input($args);
 
   return $self->_with_state('prompts/get', $params, $context, sub { $prompt->call($args, $context) });
@@ -275,25 +269,18 @@ sub _handle_request ($self, $request, $id, $context) {
 sub _handle_resources_read ($self, $params, $id, $context) {
   my $uri = $params->{uri} // '';
   _invalid_params("Resource '$uri' not found") unless my $resource = $self->_resource_finder($context)->($uri);
-  $self->_check_scope($resource, $context);
+  $context->require_scope(@{$resource->scopes});
 
   my $result   = $self->_with_state('resources/read', $params, $context, sub { $resource->call($context) });
   my $is_retry = $context->input_responses || defined $context->request_state;
   return $result, $is_retry ? undef : $resource->cache_hints;
 }
 
-sub _handle_skills_get ($self, $params, $id, $context) {
-  my $uri = $params->{uri} // '';
-  _invalid_params("Skill '$uri' not found") unless my $skill = $self->_find('skills', 'uri', $uri, $context);
-  $self->_check_scope($skill, $context);
-  return {skill => $skill->entry}, $skill->cache_hints;
-}
-
 sub _handle_tools_call ($self, $params, $id, $context) {
   my $name = $params->{name}      // '';
   my $args = $params->{arguments} // {};
   _invalid_params("Tool '$name' not found") unless my $tool = $self->_find('tools', 'name', $name, $context);
-  $self->_check_scope($tool, $context);
+  $context->require_scope(@{$tool->scopes});
   $context->transport->validate_tool_call($tool, $args, $context);
   _invalid_params('Invalid arguments') unless ref $args eq 'HASH';
 
@@ -308,20 +295,26 @@ sub _has ($self, $kind) { return @{$self->$kind} || $self->has_subscribers($kind
 
 sub _invalid_params ($message, %attrs) { MCP::Exception->throw_error(INVALID_PARAMS, $message, %attrs) }
 
-# Templates and skills are resources too
+# Templates are resources too
 sub _kinds ($self) {
   my @kinds = grep { $self->_has($_) } qw(prompts tools);
-  push @kinds, 'resources' if grep { $self->_has($_) } qw(resources resource_templates skills);
+  push @kinds, 'resources' if grep { $self->_has($_) } qw(resources resource_templates);
   return \@kinds;
 }
 
 sub _list ($self, $kind, $field, $context) {
-  my $all    = $self->_primitives($kind, $context);
+  my $all    = $self->primitives($kind, $context);
   my @listed = grep { $context->has_scope(@{$_->scopes}) } @$all;
   my $ttl    = min(map { $_->cache_ttl } @listed) // 0;
 
   my $is_private = $self->has_subscribers($kind) || grep { @{$_->scopes} } @$all;
   return {$field => [map { $_->entry } @listed]}, _cache_hints($ttl, $is_private ? 'private' : 'public');
+}
+
+sub _load_extension ($class) {
+  my $e = load_class $class;
+  die $e if ref $e;
+  return !$e && $class->isa('MCP::Server::Extension');
 }
 
 sub _method_not_found ($method) {
@@ -349,20 +342,14 @@ sub _prepare_context ($params, $context) {
   $context->log_level($meta->{+META_LOG_LEVEL})->progress_token($meta->{progressToken});
 }
 
-sub _primitives ($self, $kind, $context) {
-  my $primitives = [@{$self->$kind}];
-  $self->emit($kind, $primitives, $context);
-  return $primitives;
-}
-
 sub _resource_finder ($self, $context) {
   my %primitives;
-  my $all = sub ($kind) { @{$primitives{$kind} //= $self->_primitives($kind, $context)} };
+  my $all = sub ($kind) { @{$primitives{$kind} //= $self->primitives($kind, $context)} };
   return sub ($uri) {
     my $resource = first { $_->uri eq $uri } $all->('resources');
     return $resource if $resource;
-    for my $primitive ($all->('skills'), $all->('resource_templates')) {
-      if ($resource = $primitive->match($uri)) { return $resource }
+    for my $template ($all->('resource_templates')) {
+      if ($resource = $template->match($uri)) { return $resource }
     }
     return undef;
   };
@@ -489,13 +476,6 @@ Emitted whenever the list of resource templates is accessed.
 
 Emitted whenever the list of resources is accessed.
 
-=head2 skills
-
-  $server->on(skills => sub ($server, $skills, $context) { ... });
-
-Emitted whenever the list of skills is accessed, which includes reading resources and directories. Note that this event
-is B<EXPERIMENTAL> and might change without warning!
-
 =head2 tools
 
   $server->on(tools => sub ($server, $tools, $context) { ... });
@@ -528,7 +508,7 @@ be revalidated on every request.
   $server        = $server->extensions({'com.example/my-extension' => {}});
 
 Protocol extensions to advertise with C<server/discover>, as a hash reference with settings for every extension
-identifier. Defaults to an empty hash reference.
+identifier. Usually filled in by L</"extension">, defaults to an empty hash reference.
 
 =head2 instructions
 
@@ -581,14 +561,6 @@ An array reference containing registered resource templates.
 
 An array reference containing registered resources.
 
-=head2 skills
-
-  my $skills = $server->skills;
-  $server    = $server->skills([MCP::Skill->new]);
-
-An array reference containing registered skills. Note that this attribute is B<EXPERIMENTAL> and might change without
-warning!
-
 =head2 state_secret
 
   my $secret = $server->state_secret;
@@ -627,11 +599,37 @@ An array reference containing registered tools.
 
 L<MCP::Server> inherits all methods from L<MCP::Implementation> and implements the following new ones.
 
+=head2 add_method
+
+  $server = $server->add_method('com.example/echo' => sub ($server, $params, $context) {...});
+
+Add a protocol method, or throw an exception if there already is one with that name. The callback gets the parameters of
+the request and an L<MCP::Server::Context> object, and returns the result as a hash reference, or a L<Mojo::Promise>
+that resolves to one. Note that this method is B<EXPERIMENTAL> and might change without warning!
+
+  $server->add_method('com.example/echo' => sub ($server, $params, $context) {
+    $context->require_scope('mcp:echo');
+    MCP::Exception->throw_error(INVALID_PARAMS, 'Missing message') unless defined $params->{msg};
+    return {echo => $params->{msg}, cacheScope => 'public', ttlMs => 5000};
+  });
+
+Exceptions are answered with an C<InternalError>, unless they are L<MCP::Exception> objects. Asking for input with
+L<MCP::Primitive/"input_required"> is not possible, the protocol only allows that for prompts, resources, and tools.
+
 =head2 add_subscription
 
   $server = $server->add_subscription($subscription);
 
 Start sending notifications to an L<MCP::Server::Subscription>, beginning with the acknowledgement. Used by transports.
+
+=head2 extension
+
+  my $skills = $server->extension('Skills');
+  my $custom = $server->extension('MyApp::Extension', foo => 'bar');
+
+Load an L<MCP::Server::Extension>, and add it to the server. The name is either short for a class in the
+C<MCP::Server::Extension::> namespace, or a full class name, and all other arguments are passed to the constructor. Note
+that this method is B<EXPERIMENTAL> and might change without warning!
 
 =head2 handle
 
@@ -664,8 +662,16 @@ this URI. Returns the number of L</"subscriptions"> that have been notified.
 
 Build an OAuth 2.0 Protected Resource Metadata document from the given fields, to be served from
 C</.well-known/oauth-protected-resource>. Unless C<scopes_supported> is provided, it is filled in with the sorted
-union of all scopes declared by registered tools, prompts, resources, resource templates, and
-skills.
+union of all scopes declared by registered tools, prompts, resources, and resource templates.
+
+=head2 primitives
+
+  my $tools = $server->primitives('tools', $context);
+
+Everything of one kind that exists for the caller of the current request, which is what has been registered with the
+server after it was changed by the matching event in L</"EVENTS">. The kinds are C<prompts>, C<resource_templates>,
+C<resources>, and C<tools>. Scopes are not checked. Note that this method is B<EXPERIMENTAL> and might change without
+warning!
 
 =head2 prompt
 
@@ -707,13 +713,6 @@ Register a new resource with the server.
 
 Register a new resource template with the server, see L<MCP::ResourceTemplate/"uri_template"> for the supported
 syntax. Resources registered with L</"resource"> take precedence.
-
-=head2 skill
-
-  my $skill = $server->skill(path => '/home/sri/skills/code-review');
-
-Register a new skill with the server, or throw an exception if it is not valid, see L<MCP::Skill/"load"> for the
-requirements. The Skills extension is still in beta, so this method is B<EXPERIMENTAL> and might change without warning!
 
 =head2 to_action
 

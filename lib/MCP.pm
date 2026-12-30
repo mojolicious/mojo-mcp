@@ -346,12 +346,75 @@ L<Agent Skills|https://agentskills.io> are directories with instructions for the
 are needed. If you have already written some for your project, your server can hand them out together with the tools
 they are about.
 
-  $server->skill(path => '/home/sri/skills/code-review');
+  my $skills = $server->extension('Skills');
+  $skills->skill(path => '/home/sri/skills/code-review');
 
 The directory has to contain a C<SKILL.md> file, and is read once at startup, so restart the server after making
-changes. Clients can also list the files of every directory. See L<MCP::Skill/"load"> for the details. Not every
-client supports this extension of the protocol yet. It is still in beta, so everything about skills is B<EXPERIMENTAL>
-and might change without warning!
+changes. See L<MCP::Skill/"load"> for the details. All files of a skill are also normal resources of the server.
+
+Not every client supports this extension of the protocol yet. It is still in beta, so everything about extensions is
+B<EXPERIMENTAL> and might change without warning!
+
+=head2 Apps
+
+A tool can come with a small web page, which the client shows in the conversation, together with the result of the tool.
+This is useful for everything that is easier to look at than to describe, such as charts, maps, and forms.
+
+  use Mojo::File qw(path);
+
+  my $apps = $server->extension('Apps');
+
+  $apps->resource(
+    uri  => 'ui://release/chart',
+    code => sub ($resource) { path('/home/sri/chart.html')->slurp('UTF-8') }
+  );
+
+  $apps->tool(
+    name => 'release_chart',
+    ui   => {resourceUri => 'ui://release/chart'},
+    code => sub ($tool, $args) {
+      my $result = $tool->text_result('3 releases in May, and 5 in June');
+      return {%$result, structuredContent => {may => 3, june => 5}};
+    }
+  );
+
+The model never sees the page, and neither do clients without support for this extension, so the text has to make sense
+on its own. The page itself receives the result from the client with C<postMessage>, and can ask it to call other tools.
+The L<official library|https://github.com/modelcontextprotocol/ext-apps> takes care of that, and
+L<examples/apps_http.pl|https://github.com/mojolicious/mojo-mcp/blob/main/examples/apps_http.pl> shows how to do it
+without one.
+
+Pages run in a sandbox without access to other servers, see L<MCP::Server::Extension::Apps/"resource"> for how to ask
+for it.
+
+=head2 Writing extensions
+
+You can also extend the protocol yourself, or bundle tools that belong together for more than one server. An extension
+is a subclass of L<MCP::Server::Extension> with a C<register> method.
+
+  package MyApp::Extension::Stats;
+  use Mojo::Base 'MCP::Server::Extension', -signatures;
+
+  has 'app';
+
+  sub register ($self) {
+    my $server = $self->server;
+
+    # Tell clients about it
+    $server->extensions->{'com.example/stats'} = {};
+
+    $server->add_method('com.example/stats' => sub ($server, $params, $context) {
+      $context->require_scope('mcp:stats');
+      return {uptime => time - $^T, mode => $self->app->mode};
+    });
+  }
+
+  1;
+
+It is loaded by name, and all other arguments are attributes. For your tests L<MCP::Client/"request"> can call any
+method.
+
+  $server->extension('MyApp::Extension::Stats', app => app);
 
 =head2 Non-blocking tools
 

@@ -25,10 +25,8 @@ has request_timeout  => 60;
 has 'transport';
 
 # Blocking variants of all the methods returning a promise
-for my $name (
-  qw(call_tool complete discover get_prompt get_skill list_prompts list_resource_templates list_resources list_skills),
-  qw(list_tools listen read_directory read_resource send_request)
-  )
+for my $name (qw(call_tool complete discover get_prompt list_prompts list_resource_templates list_resources list_tools),
+  qw(listen read_resource request send_request))
 {
   monkey_patch __PACKAGE__, $name, sub ($self, @args) { return $self->_wait("${name}_p", @args) };
 }
@@ -57,31 +55,27 @@ sub build_request ($self, $method, $params = {}) {
 }
 
 sub call_tool_p ($self, $name, $args = {}, $options = {}) {
-  return $self->_call_p('tools/call', {name => $name, arguments => $args}, $options)->then(sub ($result) {
+  return $self->request_p('tools/call', {name => $name, arguments => $args}, $options)->then(sub ($result) {
     $self->_check_output($name, $result);
   });
 }
 
 sub complete_p ($self, $ref, $name, $value, $args = {}) {
   my $params = {ref => $ref, argument => {name => $name, value => $value}, context => {arguments => $args}};
-  return $self->_request_p('completion/complete', $params);
+  return $self->request_p('completion/complete', $params);
 }
 
-sub discover_p ($self) { return $self->_request_p('server/discover') }
+sub discover_p ($self) { return $self->request_p('server/discover') }
 
 sub get_prompt_p ($self, $name, $args = {}, $options = {}) {
-  return $self->_call_p('prompts/get', {name => $name, arguments => $args}, $options);
+  return $self->request_p('prompts/get', {name => $name, arguments => $args}, $options);
 }
-
-sub get_skill_p ($self, $uri) { return $self->_request_p('skills/get', {uri => $uri}) }
 
 sub list_prompts_p ($self) { return $self->_list_p('prompts/list', 'prompts') }
 
 sub list_resource_templates_p ($self) { return $self->_list_p('resources/templates/list', 'resourceTemplates') }
 
 sub list_resources_p ($self) { return $self->_list_p('resources/list', 'resources') }
-
-sub list_skills_p ($self) { return $self->_list_p('skills/list', 'skills') }
 
 sub list_tools_p ($self) {
   return $self->_list_p('tools/list', 'tools')->then(sub ($result) {
@@ -97,13 +91,11 @@ sub listen_p ($self, $filter, $cb) {
   });
 }
 
-sub read_directory_p ($self, $uri) {
-  return $self->_list_p('resources/directory/read', 'resources', {uri => $uri});
+sub read_resource_p ($self, $uri, $options = {}) {
+  return $self->request_p('resources/read', {uri => $uri}, $options);
 }
 
-sub read_resource_p ($self, $uri, $options = {}) {
-  return $self->_call_p('resources/read', {uri => $uri}, $options);
-}
+sub request_p ($self, $method, $params = {}, $options = {}) { return $self->_call_p($method, $params, $options) }
 
 sub send_request_p ($self, $request) {
   return $self->_send_p(
@@ -183,7 +175,7 @@ sub _error_code ($response) {
 }
 
 sub _list_p ($self, $method, $field, $params = {}, $pages = []) {
-  return $self->_request_p($method, $params)->then(sub ($page) {
+  return $self->request_p($method, $params)->then(sub ($page) {
     push @$pages, $page;
 
     # Any cursor that is defined has to be followed, even an empty string
@@ -224,8 +216,6 @@ sub _renegotiate ($response) {
   my %supported = map { $_ => 1 } @{($response->{error}{data} // {})->{supported} // []};
   return first { $supported{$_} } @{(SUPPORTED_VERSIONS)};
 }
-
-sub _request_p ($self, @args) { return $self->send_request_p($self->build_request(@args))->then(\&_result) }
 
 sub _result ($response) {
   die MCP::Client::Exception->new('No response') unless ref $response eq 'HASH';
@@ -517,19 +507,6 @@ as L</"call_tool">.
 
 Same as L</"get_prompt">, but performs the request non-blocking and returns a L<Mojo::Promise> object.
 
-=head2 get_skill
-
-  my $result = $client->get_skill('skill://code-review/SKILL.md');
-
-Get the description of a skill from the MCP server. The files of the skill are available with L</"read_resource">. Note
-that this method is B<EXPERIMENTAL> and might change without warning!
-
-=head2 get_skill_p
-
-  my $promise = $client->get_skill_p('skill://code-review/SKILL.md');
-
-Same as L</"get_skill">, but performs the request non-blocking and returns a L<Mojo::Promise> object.
-
 =head2 list_prompts
 
   my $prompts = $client->list_prompts;
@@ -565,18 +542,6 @@ Lists all available resources on the MCP server.
   my $promise = $client->list_resources_p;
 
 Same as L</"list_resources">, but performs the request non-blocking and returns a L<Mojo::Promise> object.
-
-=head2 list_skills
-
-  my $skills = $client->list_skills;
-
-Lists all available skills on the MCP server. Note that this method is B<EXPERIMENTAL> and might change without warning!
-
-=head2 list_skills_p
-
-  my $promise = $client->list_skills_p;
-
-Same as L</"list_skills">, but performs the request non-blocking and returns a L<Mojo::Promise> object.
 
 =head2 list_tools
 
@@ -616,20 +581,6 @@ Construct a new L<MCP::Client> object, and choose the L</"transport">. That is L
 C<command>, L<MCP::Client::Transport::Memory> for C<server>, and L<MCP::Client::Transport::HTTP> for everything else,
 which accepts C<headers>, C<ua>, and C<url>.
 
-=head2 read_directory
-
-  my $result = $client->read_directory('skill://code-review');
-
-Lists the files and directories directly below a directory on the MCP server, which are described like the results of
-L</"list_resources">. Directories have the MIME type C<inode/directory>. Only available if the server has declared
-C<directoryRead> for the Skills extension. Note that this method is B<EXPERIMENTAL> and might change without warning!
-
-=head2 read_directory_p
-
-  my $promise = $client->read_directory_p('skill://code-review');
-
-Same as L</"read_directory">, but performs the request non-blocking and returns a L<Mojo::Promise> object.
-
 =head2 read_resource
 
   my $result = $client->read_resource('file:///path/to/resource.txt');
@@ -643,6 +594,21 @@ L</"call_tool">.
   my $promise = $client->read_resource_p('file:///path/to/resource.txt');
 
 Same as L</"read_resource">, but performs the request non-blocking and returns a L<Mojo::Promise> object.
+
+=head2 request
+
+  my $result = $client->request('server/discover');
+  my $result = $client->request('com.example/echo', {msg => 'Hello!'});
+  my $result = $client->request('com.example/echo', {msg => 'Hello!'}, {timeout => 5});
+
+Sends a request for any method to the MCP server, such as those of protocol extensions, and returns the result. Takes
+the same options as L</"call_tool">.
+
+=head2 request_p
+
+  my $promise = $client->request_p('com.example/echo', {msg => 'Hello!'});
+
+Same as L</"request">, but performs the request non-blocking and returns a L<Mojo::Promise> object.
 
 =head2 send_request
 

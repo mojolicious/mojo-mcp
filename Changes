@@ -60,9 +60,13 @@
   - Added support for argument completion in prompts and resource templates, with a completions attribute and complete
     method in MCP::Primitive, and a complete method in MCP::Client.
   - Added support for resource update notifications, with a notify_resource_updated method in MCP::Server.
-  - Added support for the Skills extension, with a new MCP::Skill class, a skill method, skills attribute and event in
-    MCP::Server, and get_skill, list_skills, and read_directory methods in MCP::Client. Note that the
-    extension is still in beta, so all of this is EXPERIMENTAL.
+  - Added EXPERIMENTAL support for protocol extensions, with a new MCP::Server::Extension class, and add_method,
+    extension, and primitives methods in MCP::Server.
+  - Added EXPERIMENTAL support for the Skills extension, with new MCP::Server::Extension::Skills and MCP::Skill
+    classes.
+  - Added EXPERIMENTAL support for the Apps extension, with a new MCP::Server::Extension::Apps class.
+  - Added request method to MCP::Client, to call any method of a server.
+  - Added require_scope method to MCP::Server::Context.
   - Added non-blocking variants for all methods of MCP::Client that make requests, such as call_tool_p.
   - Added client transports for stdio servers, and for MCP::Server objects in the same process, with new
     MCP::Client::Transport, MCP::Client::Transport::HTTP, MCP::Client::Transport::Memory, and
@@ -101,7 +105,7 @@
   - Fixed a bug where calling to_action more than once disabled notifications for all but the last action.
   - Fixed a bug where arguments of the wrong type were answered with a HEADER_MISMATCH error if they are also sent as a
     header.
-  - Fixed a bug where resource templates and skills were missing from the capabilities for legacy clients.
+  - Fixed a bug where resource templates were missing from the capabilities for legacy clients.
   - Fixed a bug where a notification could enable the legacy fallback for all following stdio requests.
   - Fixed a bug in MCP::Client where error responses that are not JSON-RPC resulted in a Perl error.
   - Fixed a warning in MCP::Client when a connection could not be established.

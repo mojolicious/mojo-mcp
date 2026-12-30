@@ -1,6 +1,8 @@
 package MCP::Server::Context;
 use Mojo::Base 'Mojo::EventEmitter', -signatures;
 
+use MCP::Constants qw(INSUFFICIENT_SCOPE);
+use MCP::Exception;
 use MCP::Server::Transport;
 
 use constant LEVELS =>
@@ -78,6 +80,11 @@ sub notify_progress ($self, $progress, $total = undef, $message = undef) {
   $params->{total}   = $total   if defined $total;
   $params->{message} = $message if defined $message;
   return $self->notify('notifications/progress', $params);
+}
+
+sub require_scope ($self, @needed) {
+  return $self if $self->has_scope(@needed);
+  MCP::Exception->throw_error(INSUFFICIENT_SCOPE, 'Insufficient scope', scopes => \@needed, status => 403);
 }
 
 1;
@@ -282,6 +289,14 @@ the level it asked for.
 
 Send a C<notifications/progress> JSON-RPC notification for the progress token associated with the current request.
 Returns true on success, or C<undef> if no progress token was provided by the client.
+
+=head2 require_scope
+
+  $context = $context->require_scope('mcp:write');
+  $context = $context->require_scope('mcp:read', 'mcp:write');
+
+Throw an L<MCP::Exception> unless L</"has_scope"> is true, so the client knows which scopes to request. Use it for
+checks that depend on the arguments, L<MCP::Primitive/"scopes"> are checked automatically.
 
 =head1 SEE ALSO
 

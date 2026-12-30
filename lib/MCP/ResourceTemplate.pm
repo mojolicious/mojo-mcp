@@ -25,6 +25,7 @@ sub match ($self, $uri) {
     cache_ttl   => $self->cache_ttl,
     code        => sub ($resource) { $resource->$code($args) },
     description => $self->description,
+    meta        => $self->meta,
     mime_type   => $self->mime_type // 'text/plain',
     name        => $self->name,
     scopes      => $self->scopes,

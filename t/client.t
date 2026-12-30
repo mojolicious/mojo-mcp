@@ -67,9 +67,7 @@ subtest 'Pagination' => sub {
     list_prompts            => 'prompts',
     list_resource_templates => 'resourceTemplates',
     list_resources          => 'resources',
-    list_skills             => 'skills',
-    list_tools              => 'tools',
-    read_directory          => 'resources'
+    list_tools              => 'tools'
   );
   for my $method (sort keys %methods) {
     my $field = $methods{$method};
@@ -78,7 +76,7 @@ subtest 'Pagination' => sub {
       $page->($field, [],         nextCursor => '2',   ttlMs => 1000, cacheScope => 'private'),
       $page->($field, ['c'],      nextCursor => undef, ttlMs => 3000, cacheScope => 'private')
     );
-    my $result = $client->$method($method eq 'read_directory' ? 'skill://foo' : ());
+    my $result = $client->$method;
     is_deeply $result,
       {$field => [{name => 'a'}, {name => 'b'}, {name => 'c'}], ttlMs => 1000, cacheScope => 'private'},
       "all pages for $method";
