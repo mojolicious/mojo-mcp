@@ -14,6 +14,8 @@ use Time::HiRes qw(sleep time);
 # Only sockets can be watched for new input on Windows
 use constant CAN_WATCH => $^O ne 'MSWin32';
 
+use if !CAN_WATCH, 'Win32API::File' => qw(GetOsFHandle HANDLE_FLAG_INHERIT SetHandleInformation);
+
 # How long to wait for the server to exit, before and after asking for it with a signal
 use constant GRACE_PERIOD => 2;
 
@@ -113,7 +115,15 @@ sub _read ($self) {
 }
 
 sub _start ($self) {
-  my $pid = open3(my $stdin, my $stdout, '>&STDERR', @{$self->command});
+  local *CHILD;
+  pipe CHILD, my $stdin or die "Can't create pipe: $!";
+
+  # A server on Windows would inherit this end of the pipe too, and then never see the end of its own input
+  unless (CAN_WATCH) {
+    SetHandleInformation(GetOsFHandle($stdin), HANDLE_FLAG_INHERIT(), 0) or die "Can't change pipe: $^E";
+  }
+
+  my $pid = open3('<&CHILD', my $stdout, '>&STDERR', @{$self->command});
   binmode $_, ':raw' for $stdin, $stdout;
   $stdin->blocking(0) if CAN_WATCH;
   $self->{process} = {input => '', output => '', pid => $pid, stdin => $stdin, stdout => $stdout};

@@ -6,7 +6,6 @@ BEGIN {
   plan skip_all => 'set TEST_STDIO to enable this test (developer only!)' unless $ENV{TEST_STDIO} || $ENV{TEST_ALL};
 }
 
-use IPC::Open3 qw(open3);
 use MCP::Client;
 use MCP::Constants qw(INVALID_PARAMS META_CLIENT_CAPABILITIES META_LOG_LEVEL META_PROTOCOL_VERSION),
   qw(META_SERVER_INFO META_SUBSCRIPTION_ID METHOD_NOT_FOUND PARSE_ERROR PROTOCOL_VERSION UNSUPPORTED_PROTOCOL_VERSION);
@@ -26,8 +25,9 @@ sub request ($method, $params = {}) { $client->send_request($client->build_reque
 
 # For input a client would never send, returns everything the server has to say before it exits
 sub raw (@lines) {
-  my $pid = open3(my $stdin, my $stdout, '>&STDERR', @command);
-  binmode $_, ':raw' for $stdin, $stdout;
+  my $stdio = MCP::Client->new(command => \@command)->transport;
+  $stdio->_start;
+  my ($pid, $stdin, $stdout) = @{delete $stdio->{process}}{qw(pid stdin stdout)};
   print {$stdin} @lines;
   close $stdin;
   my @responses = map { decode_json $_ } <$stdout>;

@@ -10,7 +10,7 @@ use MCP::Constants qw(METHOD_NOT_FOUND PROTOCOL_VERSION);
 use MCPTestServer  qw(test_server);
 use Mojo::Promise;
 use Mojolicious;
-use POSIX ();
+use POSIX qw(WNOHANG);
 use Test::Mojo;
 use Time::HiRes qw(time);
 
@@ -22,6 +22,9 @@ my $app = Mojolicious->new;
 $app->log->level('fatal');
 $app->routes->any('/mcp' => test_server->to_action({streaming => 1}));
 my $t = Test::Mojo->new($app);
+
+# Signal 0 can still find a process that has already exited on Windows
+sub is_running ($pid) { IS_WINDOWS ? waitpid($pid, WNOHANG) == 0 : kill(0, $pid) }
 
 sub text ($result) { $result->{content}[0]{text} }
 
@@ -183,17 +186,17 @@ SKIP: {
   subtest 'Close' => sub {
     my $pid = text($client->call_tool('pid'));
     $client->transport->close->close;
-    ok !kill(0, $pid), 'process is gone';
+    ok !is_running($pid), 'process is gone';
 
     $pid = text($client->call_tool('pid'));
     undef $client;
-    ok !kill(0, $pid), 'process is gone with the client';
+    ok !is_running($pid), 'process is gone with the client';
 
     my $stubborn = MCP::Client->new(command => [@command, '--stubborn']);
     $pid = text($stubborn->call_tool('pid'));
     my $before = time;
     undef $stubborn;
-    ok !kill(0, $pid),      'process has been killed';
+    ok !is_running($pid),   'process has been killed';
     ok time - $before < 20, 'reasonable time';
   };
 
