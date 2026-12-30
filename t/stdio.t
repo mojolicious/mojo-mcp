@@ -8,7 +8,7 @@ BEGIN {
 
 use IPC::Open3 qw(open3);
 use MCP::Client;
-use MCP::Constants qw(INTERNAL_ERROR INVALID_PARAMS META_CLIENT_CAPABILITIES META_LOG_LEVEL META_PROTOCOL_VERSION),
+use MCP::Constants qw(INVALID_PARAMS META_CLIENT_CAPABILITIES META_LOG_LEVEL META_PROTOCOL_VERSION),
   qw(META_SERVER_INFO META_SUBSCRIPTION_ID METHOD_NOT_FOUND PARSE_ERROR PROTOCOL_VERSION UNSUPPORTED_PROTOCOL_VERSION);
 use Mojo::File qw(curfile);
 use Mojo::JSON qw(decode_json encode_json false true);
@@ -109,10 +109,10 @@ subtest 'Unknown tool' => sub {
 };
 
 subtest 'Exception' => sub {
-  my $error = request('tools/call', {name => 'boom'})->{error};
-  is $error->{code},                                  INTERNAL_ERROR,   'internal error';
-  is $error->{message},                               'Internal error', 'exception is not leaked';
-  is text($client->call_tool('echo', {msg => 'hi'})), 'Echo: hi',       'server survived';
+  my $result = $client->call_tool('boom');
+  is $result->{isError},                              true,                 'is an error';
+  is text($result),                                   "Tool 'boom' failed", 'exception is not leaked';
+  is text($client->call_tool('echo', {msg => 'hi'})), 'Echo: hi',           'server survived';
 };
 
 subtest 'Log messages' => sub {

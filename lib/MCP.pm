@@ -83,10 +83,11 @@ This is a complete MCP server that gives a model access to your local Perl docum
     },
     code => sub ($tool, $args) {
       my $module = $args->{module};
-      return $tool->text_result("Not a module name: $module", 1) unless $module =~ /^\w+(?:::\w+)*\z/;
-      open my $doc, '-|', 'perldoc', '-o', 'text', '-T', $module or return $tool->text_result('Found no perldoc', 1);
+      return $tool->text_result("Not a module name: $module", {is_error => 1}) unless $module =~ /^\w+(?:::\w+)*\z/;
+      open my $doc, '-|', 'perldoc', '-o', 'text', '-T', $module
+        or return $tool->text_result('Found no perldoc', {is_error => 1});
       my $text = do { local $/; <$doc> };
-      return length($text // '') ? $text : $tool->text_result("Found no documentation for $module", 1);
+      return length($text // '') ? $text : $tool->text_result("Found no documentation for $module", {is_error => 1});
     }
   );
 
@@ -222,14 +223,14 @@ afterwards.
 
 =head2 Tool results
 
-Returning a string is shorthand for L<MCP::Tool/"text_result">, and there are constructors for the other content
-types.
+Returning a string is shorthand for L<MCP::Tool/"text_result">, hash and array references are encoded as JSON, and there
+are constructors for the other content types.
 
   # Text
   return $tool->text_result('Hello!');
 
   # Error the model can see and react to
-  return $tool->text_result("Found no documentation for $module", 1);
+  return $tool->text_result("Found no documentation for $module", {is_error => 1});
 
   # Image or audio bytes, base64 encoded for you
   return $tool->image_result($png, {mime_type => 'image/png'});
@@ -240,10 +241,10 @@ types.
   return $tool->resource_link_result('file:///perl/config', {name => 'perl_config'});
 
 Anything the model could react to belongs in the result with the error flag set, such as a name that does not exist
-or an argument that makes no sense together with another. A tool that dies is answered with an C<InternalError>
-instead, and the exception goes to L<MCP::Server/"log"> rather than to the caller, since it can easily contain file
-system paths or connection strings. That is a safe fallback and a poor error message, so prefer returning an error
-result for anything you can predict.
+or an argument that makes no sense together with another. If a tool dies, the model only learns that it failed, and the
+exception goes to L<MCP::Server/"log"> rather than to the caller, since it can easily contain file system paths or
+connection strings. That is a safe fallback and a poor error message, so prefer returning an error result for anything
+you can predict.
 
 =head2 Structured results
 
@@ -259,12 +260,13 @@ guarantee about its shape.
       required   => ['version', 'release']
     },
     code => sub ($tool, $args) {
-      return $tool->structured_result({version => "$^V", release => $] + 0});
+      return {version => "$^V", release => $] + 0};
     }
   );
 
 Structured content is validated against the output schema before it is sent, and data that does not match becomes an
-error result, so a tool cannot quietly break its own contract.
+error result, so a tool cannot quietly break its own contract. For structured errors there is
+L<MCP::Tool/"structured_result">.
 
 =head2 Prompts
 
@@ -282,7 +284,7 @@ Prompts are templates a user picks deliberately, usually from a menu in the clie
 
 A plain string becomes a user message, and L<MCP::Prompt/"text_prompt"> gives you control over the role.
 
-  return $prompt->text_prompt('You are a Perl mentor.', 'assistant');
+  return $prompt->text_prompt('You are a Perl mentor.', {role => 'assistant'});
 
 Clients can suggest argument values while the user is typing, if you tell them what to suggest. The same works for the
 values of L</"Resource templates">.
@@ -348,7 +350,8 @@ they are about.
 
 The directory has to contain a C<SKILL.md> file, and is read once at startup, so restart the server after making
 changes. Clients can also list the files of every directory. See L<MCP::Skill/"load"> for the details. Not every
-client supports this extension of the protocol yet.
+client supports this extension of the protocol yet. It is still in beta, so everything about skills is B<EXPERIMENTAL>
+and might change without warning!
 
 =head2 Non-blocking tools
 
@@ -372,7 +375,7 @@ to matter as soon as it talks to the network.
         my $release = $tx->result->json;
         return "$release->{name} was released on $release->{date} by $release->{author}";
       })->catch(sub ($err) {
-        return $tool->text_result("MetaCPAN is unavailable: $err", 1);
+        return $tool->text_result("MetaCPAN is unavailable: $err", {is_error => 1});
       });
     }
   );
@@ -489,14 +492,10 @@ calls it again with the answer.
   );
 
 The second argument is state carried across the round trip, and the server remembers nothing. It is sealed with
-HMAC-SHA256, bound to the caller and to this very tool, and given a short lifetime, so a client cannot edit it on the
-way back. L<MCP::Server::Context/"request_state"> returns C<undef> for the first call, and rejects state that fails any
-of those checks, in which case the client receives an error and has to start over.
-
-Note that the retry acts on C<< $state->{name} >> and not on C<< $args->{name} >>. Only the state is sealed; the
-arguments of the second call are as fresh and as untrusted as those of the first, so a client could ask about one
-release and then present that confirmation with another one named. Whatever the user actually agreed to has to come
-back out of the state.
+HMAC-SHA256, bound to the caller, this very tool and its arguments, and given a short lifetime, so a client cannot edit
+it on the way back, or ask about one release and then delete another. L<MCP::Server::Context/"request_state"> is
+C<undef> for the first call. State that fails any of those checks never reaches your code, the client receives an error
+and has to start over.
 
 Clients that did not declare the C<elicitation> capability receive an error instead of the question, so check
 L<MCP::Server::Context/"client_capabilities"> first if your tool can do without an answer. And set

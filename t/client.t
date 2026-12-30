@@ -149,8 +149,8 @@ subtest 'Exceptions' => sub {
   $proxy->tool(name => 'proxy',   code => sub ($tool, $args) { $client->read_resource('file:///secret') });
   $proxy->tool(name => 'proxy_p', code => sub ($tool, $args) { $client->read_resource_p('file:///secret') });
   for my $name (qw(proxy proxy_p)) {
-    eval { MCP::Client->new(server => $proxy)->call_tool($name) };
-    is $@->message, 'Internal error', "nothing revealed by $name";
+    my $result = MCP::Client->new(server => $proxy)->call_tool($name);
+    is $result->{content}[0]{text}, "Tool '$name' failed", "nothing revealed by $name";
   }
 };
 

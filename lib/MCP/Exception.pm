@@ -4,7 +4,7 @@ use Mojo::Base 'Mojo::Exception', -signatures;
 use MCP::Constants qw(INTERNAL_ERROR);
 
 has code => INTERNAL_ERROR;
-has [qw(data status)];
+has [qw(data scopes status)];
 
 sub throw_error ($class, $code, $message, %attrs) {
   my $self = $class->new($message)->code($code);
@@ -52,6 +52,13 @@ JSON-RPC error code, defaults to C<INTERNAL_ERROR>. See L<MCP::Constants> for ot
   $e       = $e->data({foo => 'bar'});
 
 Additional information for the client.
+
+=head2 scopes
+
+  my $scopes = $e->scopes;
+  $e         = $e->scopes(['mcp:write']);
+
+OAuth scopes the client would need for this request, sent as a challenge by L<MCP::Server::Transport::HTTP>.
 
 =head2 status
 

@@ -4,7 +4,7 @@ use Mojo::Base -base, -signatures;
 use Carp       qw(croak);
 use List::Util qw(min);
 use MCP::Server::Context;
-use Mojo::JSON   qw(false true);
+use Mojo::JSON   qw(false to_json true);
 use Scalar::Util qw(blessed);
 
 use constant MAX_COMPLETIONS => 100;
@@ -32,8 +32,8 @@ sub context ($self) { $self->{context} || MCP::Server::Context->new }
 sub input_required ($self, $input_requests = undef, $state = undef) {
   croak 'Input required results need input requests or state' unless $input_requests || defined $state;
   my $result = {resultType => 'input_required'};
-  $result->{inputRequests} = $input_requests                    if $input_requests;
-  $result->{requestState}  = $self->context->seal_state($state) if defined $state;
+  $result->{inputRequests} = $input_requests if $input_requests;
+  $result->{requestState}  = $state          if defined $state;
   return $result;
 }
 
@@ -56,6 +56,17 @@ sub _entry ($self, $info, %optional) {
     $info->{$key} = $value;
   }
   return $info;
+}
+
+sub _options ($self, $options) {
+  return $options if ref $options eq 'HASH';
+  croak 'Options have to be a hash reference, such as {annotations => {priority => 1}}';
+}
+
+sub _text ($self, $value) {
+  return '' unless defined $value;
+  return to_json($value) if ref $value eq 'HASH' || ref $value eq 'ARRAY';
+  return blessed $value && $value->can('TO_JSON') ? to_json($value) : "$value";
 }
 
 sub _then ($result, $cb) {
@@ -204,10 +215,9 @@ Input requests are keyed by names of your choosing, which the client mirrors bac
 L<MCP::Server::Context/"input_responses">. Clients that did not declare the capabilities needed to answer them receive
 an error instead, so check L<MCP::Server::Context/"client_capabilities"> first if you have an alternative to offer.
 
-The optional state is any Perl data structure, and is sealed with L<MCP::Server::Context/"seal_state"> before it
-travels through the client, so a retry can pick up where the first call left off without the server having to
-remember anything. Read it back with L<MCP::Server::Context/"request_state">. State that cannot be trusted is rejected
-with an error.
+The optional state is any Perl data structure, and is sealed with L<MCP::Server::RequestState> before it travels through
+the client, so a retry can pick up where the first call left off without the server having to remember anything. Read it
+back with L<MCP::Server::Context/"request_state">. State that cannot be trusted is rejected with an error.
 
 =head1 SEE ALSO
 

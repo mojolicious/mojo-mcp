@@ -3,7 +3,7 @@ use Mojo::Base 'MCP::Implementation', -signatures;
 
 use Crypt::PRNG qw(random_bytes);
 use List::Util  qw(first min);
-use Mojo::JSON  qw(false true);
+use Mojo::JSON  qw(encode_json false true);
 use Mojo::Log;
 use MCP::Constants qw(INSUFFICIENT_SCOPE INTERNAL_ERROR INVALID_PARAMS INVALID_REQUEST),
   qw(META_CLIENT_CAPABILITIES META_CLIENT_INFO META_LOG_LEVEL META_PROTOCOL_VERSION META_SERVER_INFO),
@@ -12,7 +12,8 @@ use MCP::Exception;
 use MCP::Prompt;
 use MCP::Resource;
 use MCP::ResourceTemplate;
-use MCP::Server::Legacy qw(legacy_context legacy_result);
+use MCP::Server::Legacy qw(is_legacy legacy_context legacy_result);
+use MCP::Server::RequestState;
 use MCP::Server::Subscription;
 use MCP::Server::Transport::HTTP;
 use MCP::Server::Transport::Stdio;
@@ -137,11 +138,23 @@ sub tool ($self, %args) {
 
 sub _cache_hints ($ttl, $scope) { return {cacheScope => $scope, ttlMs => $ttl} }
 
+sub _call_tool ($self, $tool, $args, $context) {
+  my $name   = $tool->name;
+  my $failed = sub ($err = 'Unknown error') {
+    die $err if blessed $err && $err->isa('MCP::Exception');
+    $self->log->error(qq{Tool "$name" failed: $err});
+    return $tool->text_result("Tool '$name' failed", {is_error => 1});
+  };
+
+  my $result;
+  return $failed->($@) unless eval { $result = $tool->call($args, $context); 1 };
+  return blessed $result ? $result->catch($failed) : $result;
+}
+
 sub _check_scope ($self, $primitive, $context) {
   my $scopes = $primitive->scopes;
   return if $context->has_scope(@$scopes);
-  $context->insufficient_scope($scopes);
-  MCP::Exception->throw_error(INSUFFICIENT_SCOPE, 'Insufficient scope', status => 403);
+  MCP::Exception->throw_error(INSUFFICIENT_SCOPE, 'Insufficient scope', scopes => $scopes, status => 403);
 }
 
 sub _dispatch ($self, $request, $id, $context) {
@@ -149,7 +162,8 @@ sub _dispatch ($self, $request, $id, $context) {
   my $params = $request->{params} // {};
 
   # Legacy
-  if (my $version = $context->legacy) {
+  my $version = $context->protocol_version;
+  if (is_legacy($version)) {
     if (my $result = legacy_result($self, $method, $version, $self->_kinds)) { return $result }
     legacy_context($params, $context);
   }
@@ -166,7 +180,7 @@ sub _error ($self, $err, $id, $context) {
     $err = MCP::Exception->new('Internal error')->status(500);
   }
 
-  if (defined(my $status = $err->status)) { $context->status($status) }
+  $context->transport->handle_error($err, $context);
   my $error = {code => $err->code, message => $err->message};
   if (defined(my $data = $err->data)) { $error->{data} = $data }
   return {jsonrpc => '2.0', error => $error, defined $id ? (id => $id) : ()};
@@ -241,8 +255,7 @@ sub _handle_prompts_get ($self, $params, $id, $context) {
   $self->_check_scope($prompt, $context);
   _invalid_params('Invalid arguments') unless ref $args eq 'HASH' && $prompt->validate_input($args);
 
-  $self->_state($context, $params, 'prompts/get', $name);
-  return $prompt->call($args, $context);
+  return $self->_with_state('prompts/get', $params, $context, sub { $prompt->call($args, $context) });
 }
 
 sub _handle_request ($self, $request, $id, $context) {
@@ -252,9 +265,11 @@ sub _handle_request ($self, $request, $id, $context) {
   my $respond = sub ($result) { $self->_response($result, $hints, $id, $context) };
   return $respond->($result) unless blessed $result;
   return $result             unless $result->isa('Mojo::Promise');
-  return $result->then($respond)->catch(sub ($err) {
-    $self->_error($err, $id, $context);
-  });
+  return $result->then($respond)->catch(
+    sub ($err = 'Unknown error') {
+      $self->_error($err, $id, $context);
+    }
+  );
 }
 
 sub _handle_resources_read ($self, $params, $id, $context) {
@@ -262,8 +277,9 @@ sub _handle_resources_read ($self, $params, $id, $context) {
   _invalid_params("Resource '$uri' not found") unless my $resource = $self->_resource_finder($context)->($uri);
   $self->_check_scope($resource, $context);
 
-  my $is_retry = $self->_state($context, $params, 'resources/read', $uri);
-  return scalar $resource->call($context), $is_retry ? undef : $resource->cache_hints;
+  my $result   = $self->_with_state('resources/read', $params, $context, sub { $resource->call($context) });
+  my $is_retry = $context->input_responses || defined $context->request_state;
+  return $result, $is_retry ? undef : $resource->cache_hints;
 }
 
 sub _handle_skills_get ($self, $params, $id, $context) {
@@ -282,10 +298,9 @@ sub _handle_tools_call ($self, $params, $id, $context) {
   _invalid_params('Invalid arguments') unless ref $args eq 'HASH';
 
   # Arguments that fail the input schema are tool execution errors, so the model can correct them
-  return $tool->text_result("Invalid arguments for tool '$name'", 1) unless $tool->validate_input($args);
+  return $tool->text_result("Invalid arguments for tool '$name'", {is_error => 1}) unless $tool->validate_input($args);
 
-  $self->_state($context, $params, 'tools/call', $name);
-  return $tool->call($args, $context);
+  return $self->_with_state('tools/call', $params, $context, sub { $self->_call_tool($tool, $args, $context) });
 }
 
 # The events can add primitives for some callers
@@ -369,14 +384,6 @@ sub _response ($self, $result, $hints, $id, $context) {
   return {jsonrpc => '2.0', id => $id, result => \%new};
 }
 
-sub _state ($self, $context, $params, @binding) {
-  $context->state_binding(join "\0", @binding)->state_secret($self->state_secret);
-  $context->state_timeout($self->state_timeout);
-  $context->input_responses($params->{inputResponses}) if ref $params->{inputResponses} eq 'HASH';
-  $context->raw_request_state($params->{requestState}) if defined $params->{requestState};
-  return $context->input_responses || defined $context->raw_request_state ? 1 : 0;
-}
-
 sub _validate_request ($request) {
   my $error = sub ($code, $message) { MCP::Exception->throw_error($code, $message, status => 400) };
   $error->(PARSE_ERROR, 'Invalid JSON-RPC request') unless ref $request eq 'HASH';
@@ -387,6 +394,30 @@ sub _validate_request ($request) {
   $error->(INVALID_REQUEST, 'Invalid JSON-RPC method') if ref $method;
   $error->(INVALID_REQUEST, 'Invalid JSON-RPC parameters') if ref($params          // {}) ne 'HASH';
   $error->(INVALID_PARAMS,  'Invalid request metadata')    if ref($params->{_meta} // {}) ne 'HASH';
+}
+
+# State is only valid for the same caller repeating the same request, and never leaves the server unprotected
+sub _with_state ($self, $method, $params, $context, $cb) {
+  my $state = MCP::Server::RequestState->new(secret => $self->state_secret, timeout => $self->state_timeout);
+
+  # The arguments might get changed later on
+  my %request = %$params;
+  my ($meta, $responses, $sealed) = delete @request{qw(_meta inputResponses requestState)};
+  my $principal = $context->principal;
+  my $binding   = encode_json([$method, defined $principal ? "$principal" : undef, \%request]);
+
+  $context->input_responses($responses) if ref $responses eq 'HASH';
+  if (defined $sealed) {
+    my $data = $state->unseal($sealed, $binding) // _invalid_params('Invalid or expired request state');
+    $context->request_state($data);
+  }
+
+  my $seal = sub ($result) {
+    return $result unless defined(my $data = $result->{requestState});
+    return {%$result, requestState => $state->seal($data, $binding)};
+  };
+  my $result = $cb->();
+  return blessed $result ? $result->then($seal) : $seal->($result);
 }
 
 1;
@@ -462,7 +493,8 @@ Emitted whenever the list of resources is accessed.
 
   $server->on(skills => sub ($server, $skills, $context) { ... });
 
-Emitted whenever the list of skills is accessed, which includes reading resources and directories.
+Emitted whenever the list of skills is accessed, which includes reading resources and directories. Note that this event
+is B<EXPERIMENTAL> and might change without warning!
 
 =head2 tools
 
@@ -518,8 +550,8 @@ A server mounted in a L<Mojolicious> application with L</"to_action"> adopts the
 first request, so exceptions end up wherever the rest of the application logs, with the same level and format. Set
 this attribute yourself to opt out of that.
 
-The caller never sees the exception itself, only an C<InternalError>, since it can easily contain file system paths
-or connection strings.
+The caller never sees the exception itself, only that something went wrong, since it can easily contain file system
+paths or connection strings.
 
 =head2 name
 
@@ -554,7 +586,8 @@ An array reference containing registered resources.
   my $skills = $server->skills;
   $server    = $server->skills([MCP::Skill->new]);
 
-An array reference containing registered skills.
+An array reference containing registered skills. Note that this attribute is B<EXPERIMENTAL> and might change without
+warning!
 
 =head2 state_secret
 
@@ -565,8 +598,8 @@ Key used to authenticate the request state of C<input_required> results, which t
 be tamper proof. Defaults to 32 random bytes generated once per process.
 
 That default is only correct for a single process. Under a pre-forking web server or behind a load balancer every
-worker mints state the others reject, so retries loop instead of completing, and you have to configure the same
-secret everywhere. Use at least 32 bytes from a cryptographically secure source, and keep it out of your code.
+worker mints state the others reject, so retries fail instead of completing, and you have to configure the same secret
+everywhere. Use at least 32 bytes from a cryptographically secure source, and keep it out of your code.
 
 =head2 state_timeout
 
@@ -680,7 +713,7 @@ syntax. Resources registered with L</"resource"> take precedence.
   my $skill = $server->skill(path => '/home/sri/skills/code-review');
 
 Register a new skill with the server, or throw an exception if it is not valid, see L<MCP::Skill/"load"> for the
-requirements. The Skills extension is still in beta and might change in incompatible ways.
+requirements. The Skills extension is still in beta, so this method is B<EXPERIMENTAL> and might change without warning!
 
 =head2 to_action
 

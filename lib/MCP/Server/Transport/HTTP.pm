@@ -6,7 +6,7 @@ use MCP::Constants qw(HEADER_MISMATCH META_PROTOCOL_VERSION);
 use MCP::Headers   qw(decode_header name_header param_headers param_matches);
 use MCP::Exception;
 use MCP::Server::Context;
-use MCP::Server::Legacy qw(legacy_request);
+use MCP::Server::Legacy qw(is_legacy legacy_request);
 use Mojo::IOLoop;
 use Mojo::JSON   qw(to_json);
 use Mojo::Util   qw(dumper);
@@ -23,6 +23,14 @@ has 'origins';
 has streaming => 0;
 
 sub can_notify ($self) { $self->streaming ? 1 : 0 }
+
+sub handle_error ($self, $err, $context) {
+  my $c = $context->controller;
+  $c->stash('mcp.status' => $err->status) if defined $err->status;
+  return unless my $scopes = $err->scopes;
+  my $challenge = $self->_challenge_header(error => 'insufficient_scope', scope => join(' ', @$scopes));
+  $c->res->headers->header('WWW-Authenticate' => $challenge);
+}
 
 sub handle_request ($self, $c) {
   return $c->render(json => {error => 'Origin not allowed'}, status => 403) unless $self->_check_origin($c);
@@ -41,7 +49,7 @@ sub prepare_request ($self, $request, $context) {
 
   # Legacy
   my $version = _header($c, 'MCP-Protocol-Version');
-  if (my $legacy = legacy_request($version, $request)) { return $context->legacy($legacy) }
+  if (my $legacy = legacy_request($version, $request)) { return $context->protocol_version($legacy) }
 
   _mismatch('Missing MCP-Protocol-Version header') unless defined $version;
   my $expected = (($request->{params} // {})->{_meta} // {})->{+META_PROTOCOL_VERSION};
@@ -57,7 +65,7 @@ sub prepare_request ($self, $request, $context) {
 }
 
 sub validate_tool_call ($self, $tool, $args, $context) {
-  return if $context->legacy;
+  return if is_legacy($context->protocol_version);
 
   my $c = $context->controller;
   for my $param (@{param_headers($tool, $args)}) {
@@ -89,7 +97,7 @@ sub _finish ($c, $context, $response) {
   $context->stream(undef);
 
   # The status can only be changed as long as nothing has been sent
-  my $status = $context->status // 200;
+  my $status = _status($c);
   return $c->render(json => $response, status => $status) if $status != 200 && !$c->stash->{'mcp.stream'};
   return _write(_open_stream($c), $response)->finish;
 }
@@ -102,11 +110,15 @@ sub _handle ($self, $data, $context) {
 }
 
 sub _handle_post ($self, $c) {
-  my $info    = $c->stash('mcp.auth') // {};
+  my $info = $c->stash('mcp.auth') // {};
+
+  # A response with the right status is only possible as long as there is no stream
+  my @queue;
   my $context = MCP::Server::Context->new(
     controller => $c,
     principal  => $info->{principal},
     scopes     => $self->_scopes($c),
+    stream     => sub ($notification) { push @queue, $notification },
     transport  => $self
   );
   return $c->render(data => '', status => 202) unless defined(my $result = $self->_handle($c->req->json, $context));
@@ -116,20 +128,14 @@ sub _handle_post ($self, $c) {
 
   # Async
   if (blessed($result) && $result->isa('Mojo::Promise')) {
-    $self->_stream($c, $context);
+    $self->_stream($c, $context, \@queue);
     return $result->then(sub { _finish($c, $context, $_[0]) });
   }
 
-  # Insufficient scope
-  if (my $needed = $context->insufficient_scope) {
-    $c->res->headers->header(
-      'WWW-Authenticate' => $self->_challenge_header(error => 'insufficient_scope', scope => join(' ', @$needed)));
-  }
-
   # Sync
-  my $status = $context->status // 200;
-  return $c->render(json => $result, status => $status) if $status != 200 || !@{$context->buffer};
-  $self->_stream($c, $context);
+  my $status = _status($c);
+  return $c->render(json => $result, status => $status) if $status != 200 || !@queue;
+  $self->_stream($c, $context, \@queue);
   return _finish($c, $context, $result);
 }
 
@@ -174,7 +180,9 @@ sub _scopes ($self, $c) {
   return ($c->stash('mcp.auth') // {})->{scopes} // [];
 }
 
-sub _stream ($self, $c, $context) {
+sub _status ($c) { return $c->stash('mcp.status') // 200 }
+
+sub _stream ($self, $c, $context, $queue) {
   $c->render_later;
   $c->inactivity_timeout(0);
 
@@ -189,9 +197,9 @@ sub _stream ($self, $c, $context) {
       $context->stream(undef)->cancel if $context->stream;
     }
   );
-  return $context->stream(sub ($notification) {
-    _write(_open_stream($c), $notification);
-  })->flush;
+  my $stream = sub ($notification) { _write(_open_stream($c), $notification) };
+  $context->stream($stream);
+  $stream->($_) for @$queue;
 }
 
 sub _unauthorized ($self, $c) {
@@ -307,6 +315,13 @@ ones.
   my $bool = $http->can_notify;
 
 Returns true if L</"streaming"> is enabled.
+
+=head2 handle_error
+
+  $http->handle_error($err, $context);
+
+Use the HTTP status of an L<MCP::Exception> object for the response, and challenge the client if it is missing scopes,
+see L<MCP::Server::Transport/"handle_error">.
 
 =head2 handle_request
 

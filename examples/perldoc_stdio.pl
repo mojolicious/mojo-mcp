@@ -27,10 +27,11 @@ $server->tool(
   },
   code => sub ($tool, $args) {
     my $module = $args->{module};
-    return $tool->text_result("Not a module name: $module", 1) unless $module =~ /^\w+(?:::\w+)*\z/;
-    open my $doc, '-|', 'perldoc', '-o', 'text', '-T', $module or return $tool->text_result('Found no perldoc', 1);
+    return $tool->text_result("Not a module name: $module", {is_error => 1}) unless $module =~ /^\w+(?:::\w+)*\z/;
+    open my $doc, '-|', 'perldoc', '-o', 'text', '-T', $module
+      or return $tool->text_result('Found no perldoc', {is_error => 1});
     my $text = do { local $/; <$doc> };
-    return length($text // '') ? $text : $tool->text_result("Found no documentation for $module", 1);
+    return length($text // '') ? $text : $tool->text_result("Found no documentation for $module", {is_error => 1});
   }
 );
 $server->prompt(

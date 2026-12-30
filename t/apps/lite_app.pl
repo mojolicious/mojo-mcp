@@ -126,7 +126,7 @@ $server->prompt(
     my $context = $prompt->context;
     my $header  = $context->{controller}->req->headers->header('Mcp-Custom-Header');
     return $prompt->text_prompt("Prompt with header: $args->{msg} (Header: $header)",
-      'assistant', 'Echoed message with header');
+      {role => 'assistant', description => 'Echoed message with header'});
   }
 );
 

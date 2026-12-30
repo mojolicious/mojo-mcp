@@ -21,6 +21,16 @@ AI-assisted contributions are welcome. A human submits every contribution and ta
 The first command is the quick check. The second one is what our CI runs on Linux, it needs the optional modules
 `Test::Pod` and `Test::Pod::Coverage`. Every file you touch has to be clean after `perltidy`, CI rejects anything else.
 
+## Design
+
+- Before you design something new, look at how the official SDKs for
+  [TypeScript](https://github.com/modelcontextprotocol/typescript-sdk),
+  [Python](https://github.com/modelcontextprotocol/python-sdk), [Go](https://github.com/modelcontextprotocol/go-sdk) and
+  [C#](https://github.com/modelcontextprotocol/csharp-sdk) solve the same problem, and name what you found in your
+  summary. Read their code, not only their documentation. Port the behaviour, but write it like Mojolicious.
+- A change has to fit the API as if it had always been there. If it needs a special case, a hardcoded list or a
+  workaround in an unrelated place, it is not the right fix yet.
+
 ## Protocol
 
 - When behaviour is in doubt, follow the [MCP specification](https://modelcontextprotocol.io/specification), and name

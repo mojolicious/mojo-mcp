@@ -52,7 +52,7 @@ sub close ($self) {
   return $self;
 }
 
-sub send_p ($self, $message, $cb, $tool = undef) {
+sub send_p ($self, $message, $cb, $options = {}) {
   return Mojo::Promise->reject(MCP::Client::Exception->new("Can't start server: $@"))
     unless $self->_is_running || eval { $self->_start; 1 };
 

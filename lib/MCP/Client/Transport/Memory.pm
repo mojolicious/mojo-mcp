@@ -21,7 +21,7 @@ sub cancel ($self, $id) {
   $request->{promise}->resolve(undef);
 }
 
-sub send_p ($self, $message, $cb, $tool = undef) {
+sub send_p ($self, $message, $cb, $options = {}) {
   my $server  = $self->server;
   my $promise = Mojo::Promise->new;
   my $id      = $message->{id} // '';

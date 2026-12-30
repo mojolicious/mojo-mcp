@@ -75,7 +75,7 @@ $tool->(
 );
 $tool->(
   'test_error_handling', 'Error',
-  sub ($t, $a) { $t->text_result('This tool intentionally returns an error for testing', 1) }
+  sub ($t, $a) { $t->text_result('This tool intentionally returns an error for testing', {is_error => 1}) }
 );
 $tool->(
   'test_tool_with_progress',

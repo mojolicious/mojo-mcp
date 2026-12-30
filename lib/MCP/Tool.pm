@@ -21,9 +21,9 @@ has max_schema_depth => 50;
 has name             => 'tool';
 has 'output_schema';
 
-sub audio_result ($self, $audio, $options = {}, $is_error = 0) {
-  my $mime_type = $options->{mime_type} // 'audio/wav';
-  return _result({type => 'audio', data => b64_encode($audio, ''), mimeType => $mime_type}, $is_error);
+sub audio_result ($self, $audio, $options = {}) {
+  my $mime_type = $self->_options($options)->{mime_type} // 'audio/wav';
+  return _result({type => 'audio', data => b64_encode($audio, ''), mimeType => $mime_type}, $options);
 }
 
 sub call ($self, $args, $context) { return $self->_call($context, $args) }
@@ -36,49 +36,39 @@ sub entry ($self) {
 
 sub header_params ($self) { return $self->{header_params} //= _header_params($self->input_schema) }
 
-sub image_result ($self, $image, $options = {}, $is_error = 0) {
-  my $content = {
-    type        => 'image',
-    data        => b64_encode($image, ''),
-    mimeType    => $options->{mime_type}   // 'image/png',
-    annotations => $options->{annotations} // {}
-  };
-  return _result($content, $is_error);
+sub image_result ($self, $image, $options = {}) {
+  my $mime_type = $self->_options($options)->{mime_type} // 'image/png';
+  return _result({type => 'image', data => b64_encode($image, ''), mimeType => $mime_type}, $options);
 }
 
-sub resource_link_result ($self, $uri, $options = {}, $is_error = 0) {
+sub resource_link_result ($self, $uri, $options = {}) {
+  $self->_options($options);
   my $content = {
     type        => 'resource_link',
     uri         => $uri,
     name        => $options->{name}        // '',
     description => $options->{description} // '',
-    mimeType    => $options->{mime_type}   // 'text/plain',
-    annotations => $options->{annotations} // {}
+    mimeType    => $options->{mime_type}   // 'text/plain'
   };
-  return _result($content, $is_error);
+  return _result($content, $options);
 }
 
-sub resource_result ($self, $uri, $data, $options = {}, $is_error = 0) {
-  my $binary    = $options->{binary};
+sub resource_result ($self, $uri, $data, $options = {}) {
+  my $binary    = $self->_options($options)->{binary};
   my $mime_type = $options->{mime_type} // ($binary ? 'application/octet-stream' : 'text/plain');
-  my $content   = {
-    type        => 'resource',
-    resource    => {uri => $uri, mimeType => $mime_type, $binary ? (blob => b64_encode($data, '')) : (text => "$data")},
-    annotations => $options->{annotations} // {}
-  };
-  return _result($content, $is_error);
+  my %content   = $binary ? (blob => b64_encode($data, '')) : (text => $self->_text($data));
+  return _result({type => 'resource', resource => {uri => $uri, mimeType => $mime_type, %content}}, $options);
 }
 
-sub structured_result ($self, $data, $is_error = 0) {
-  return $self->text_result('Structured content does not match the output schema', 1)
-    unless $is_error || $self->validate_output($data);
-  my $result = $self->text_result(to_json($data), $is_error);
-  $result->{structuredContent} = $data;
-  return $result;
+sub structured_result ($self, $data, $options = {}) {
+  return $self->text_result('Structured content does not match the output schema', {is_error => 1})
+    unless $self->_options($options)->{is_error} || $self->validate_output($data);
+  return {%{$self->text_result(to_json($data), $options)}, structuredContent => $data};
 }
 
-sub text_result ($self, $text, $is_error = 0) {
-  return _result({type => 'text', text => "$text"}, $is_error);
+sub text_result ($self, $text, $options = {}) {
+  $self->_options($options);
+  return _result({type => 'text', text => $self->_text($text)}, $options);
 }
 
 sub validate_header_params ($self) {
@@ -136,11 +126,14 @@ sub _header_type ($type) {
   return @types == 1 ? $types[0] : '';
 }
 
-sub _result ($content, $is_error) { return {content => [$content], isError => $is_error ? true : false} }
+sub _result ($content, $options) {
+  $content->{annotations} = $options->{annotations} if $options->{annotations};
+  return {content => [$content], isError => $options->{is_error} ? true : false};
+}
 
 sub _type_check ($self, $result) {
-  return $result if ref $result eq 'HASH' && (exists $result->{content} || exists $result->{resultType});
-  return $self->text_result($result);
+  return $result if ref $result eq 'HASH' && (ref $result->{content} eq 'ARRAY' || exists $result->{resultType});
+  return $self->output_schema ? $self->structured_result($result) : $self->text_result($result);
 }
 
 sub _validator ($self, $schema) {
@@ -188,7 +181,12 @@ Optional annotations for the tool which provide additional metadata about the to
   my $code = $tool->code;
   $tool    = $tool->code(sub { ... });
 
-Tool code.
+Tool code. Everything that is not already a result, such as one from L</"text_result">, is turned into one. That is
+structured content if there is an L</"output_schema">, and text otherwise, with hash and array references encoded as
+JSON.
+
+If the code throws an exception, it is reported to L<MCP::Server/"log">, and the model is only told that the tool
+failed. L<MCP::Exception> objects are answered with a JSON-RPC error instead.
 
 =head2 description
 
@@ -237,13 +235,25 @@ L<MCP::Tool> inherits all methods from L<MCP::Primitive> and implements the foll
 
 =head2 audio_result
 
-  my $result = $tool->audio_result($bytes, $options, $is_error);
+  my $result = $tool->audio_result($bytes, $options);
 
-Returns an audio result in the expected format, optionally marking it as an error.
+Returns an audio result in the expected format.
 
 These options are currently available:
 
 =over 2
+
+=item annotations
+
+  annotations => {audience => ['user']}
+
+Annotations for the audio.
+
+=item is_error
+
+  is_error => 1
+
+Mark the result as an error.
 
 =item mime_type
 
@@ -270,15 +280,15 @@ The entry for this tool in the C<tools/list> result.
   my $params = $tool->header_params;
 
 All properties of L</"input_schema"> annotated with C<x-mcp-header>, as an array reference of hash references with
-C<name>, C<path> and C<type> keys, where C<null> is left out of nullable types. Only properties reachable from the schema root through a chain of C<properties>
-keys are considered, since the protocol forbids C<x-mcp-header> anywhere else. The result is cached after the first
-call.
+C<name>, C<path> and C<type> keys, where C<null> is left out of nullable types. Only properties reachable from the
+schema root through a chain of C<properties> keys are considered, since the protocol forbids C<x-mcp-header> anywhere
+else. The result is cached after the first call.
 
 =head2 image_result
 
-  my $result = $tool->image_result($bytes, $options, $is_error);
+  my $result = $tool->image_result($bytes, $options);
 
-Returns an image result in the expected format, optionally marking it as an error.
+Returns an image result in the expected format.
 
 These options are currently available:
 
@@ -290,6 +300,12 @@ These options are currently available:
 
 Annotations for the image.
 
+=item is_error
+
+  is_error => 1
+
+Mark the result as an error.
+
 =item mime_type
 
   mime_type => 'image/png'
@@ -300,9 +316,9 @@ Specifies the MIME type of the image, defaults to C<image/png>.
 
 =head2 resource_link_result
 
-  my $result = $tool->resource_link_result($uri, $options, $is_error);
+  my $result = $tool->resource_link_result($uri, $options);
 
-Returns a resource link result in the expected format, optionally marking it as an error.
+Returns a resource link result in the expected format.
 
 These options are currently available:
 
@@ -320,6 +336,12 @@ Annotations for the resource link.
 
 Description of the resource.
 
+=item is_error
+
+  is_error => 1
+
+Mark the result as an error.
+
 =item mime_type
 
   mime_type => 'text/x-perl'
@@ -336,10 +358,10 @@ Name of the resource.
 
 =head2 resource_result
 
-  my $result = $tool->resource_result($uri, $text, $options, $is_error);
-  my $result = $tool->resource_result($uri, $bytes, {binary => 1}, $is_error);
+  my $result = $tool->resource_result($uri, $text, $options);
+  my $result = $tool->resource_result($uri, $bytes, {binary => 1});
 
-Returns a result with the content of a resource in the expected format, optionally marking it as an error.
+Returns a result with the content of a resource in the expected format.
 
 These options are currently available:
 
@@ -357,6 +379,12 @@ Annotations for the resource.
 
 The content is bytes instead of text.
 
+=item is_error
+
+  is_error => 1
+
+Mark the result as an error.
+
 =item mime_type
 
   mime_type => 'text/html'
@@ -367,16 +395,36 @@ Specifies the MIME type of the resource, defaults to C<text/plain>, or C<applica
 
 =head2 structured_result
 
-  my $result = $tool->structured_result({foo => 'bar'}, $is_error);
+  my $result = $tool->structured_result({foo => 'bar'});
+  my $result = $tool->structured_result({foo => 'bar'}, $options);
 
-Returns a structured result in the format of L</"output_schema">, optionally marking it as an error. Data that does
-not match L</"output_schema"> is turned into an error result instead, unless it is already marked as an error.
+Returns a structured result in the format of L</"output_schema">, with the same options as L</"text_result">. Data that
+does not match L</"output_schema"> is turned into an error result instead, unless it is already marked as an error.
 
 =head2 text_result
 
-  my $result = $tool->text_result('Some text', $is_error);
+  my $result = $tool->text_result('Some text');
+  my $result = $tool->text_result('Not found', {is_error => 1});
 
-Returns a text result in the expected format, optionally marking it as an error.
+Returns a text result in the expected format. Hash and array references are encoded as JSON.
+
+These options are currently available:
+
+=over 2
+
+=item annotations
+
+  annotations => {audience => ['user']}
+
+Annotations for the text.
+
+=item is_error
+
+  is_error => 1
+
+Mark the result as an error.
+
+=back
 
 =head2 validate_header_params
 

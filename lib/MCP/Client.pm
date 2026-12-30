@@ -273,7 +273,7 @@ sub _transport_p ($self, $request, $cb, $timeout) {
     return $abort->($@)     unless eval { $continue = $cb->($message); 1 };
     $transport->cancel($id) unless $continue;
   };
-  $promise->resolve($transport->send_p($request, $safe, $tool));
+  $promise->resolve($transport->send_p($request, $safe, {tool => $tool}));
   return $promise->finally(sub { Mojo::IOLoop->remove($timer) if $timer });
 }
 
@@ -521,7 +521,8 @@ Same as L</"get_prompt">, but performs the request non-blocking and returns a L<
 
   my $result = $client->get_skill('skill://code-review/SKILL.md');
 
-Get the description of a skill from the MCP server. The files of the skill are available with L</"read_resource">.
+Get the description of a skill from the MCP server. The files of the skill are available with L</"read_resource">. Note
+that this method is B<EXPERIMENTAL> and might change without warning!
 
 =head2 get_skill_p
 
@@ -569,7 +570,7 @@ Same as L</"list_resources">, but performs the request non-blocking and returns 
 
   my $skills = $client->list_skills;
 
-Lists all available skills on the MCP server.
+Lists all available skills on the MCP server. Note that this method is B<EXPERIMENTAL> and might change without warning!
 
 =head2 list_skills_p
 
@@ -621,7 +622,7 @@ which accepts C<headers>, C<ua>, and C<url>.
 
 Lists the files and directories directly below a directory on the MCP server, which are described like the results of
 L</"list_resources">. Directories have the MIME type C<inode/directory>. Only available if the server has declared
-C<directoryRead> for the Skills extension.
+C<directoryRead> for the Skills extension. Note that this method is B<EXPERIMENTAL> and might change without warning!
 
 =head2 read_directory_p
 

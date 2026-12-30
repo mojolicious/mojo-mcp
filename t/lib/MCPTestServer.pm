@@ -10,6 +10,7 @@ our @EXPORT_OK = qw(test_server);
 sub test_server () {
   my $server = MCP::Server->new(name => 'TestServer');
   $server->log->level('fatal');
+  $server->prompt(name => 'fail', code => sub ($prompt, $args) { die 'Secret' });
   $server->resource(uri => 'file:///test', code => sub ($resource) {'I ♥ MCP'});
 
   my $cancelled = 0;

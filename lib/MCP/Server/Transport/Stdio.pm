@@ -42,7 +42,7 @@ sub prepare_request ($self, $request, $context) {
   # Legacy, the handshake decides the version for everything after it
   my $legacy = legacy_request($self->{handshake}, $request);
   $self->{handshake} = $legacy if $request->{method} eq 'initialize';
-  $context->legacy($legacy);
+  $context->protocol_version($legacy);
 }
 
 sub _handle_promise ($self, $id, $context, $promise) {

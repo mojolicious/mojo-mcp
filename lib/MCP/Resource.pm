@@ -27,13 +27,13 @@ sub entry ($self) {
 }
 
 sub text_resource ($self, $text) {
-  my $result = {contents => [{uri => $self->uri, mimeType => $self->mime_type, text => $text}]};
+  my $result = {contents => [{uri => $self->uri, mimeType => $self->mime_type, text => $self->_text($text)}]};
   return $result;
 }
 
 sub _type_check ($self, $result) {
   MCP::Exception->throw_error(INVALID_PARAMS, 'Resource not found') unless defined $result;
-  return $result if ref $result eq 'HASH' && (exists $result->{contents} || exists $result->{resultType});
+  return $result if ref $result eq 'HASH' && (ref $result->{contents} eq 'ARRAY' || exists $result->{resultType});
   return $self->text_resource($result);
 }
 
@@ -136,7 +136,7 @@ The entry for this resource in the C<resources/list> result.
 
   my $result = $resource->text_resource('Some text');
 
-Returns a text resource in the expected format.
+Returns a text resource in the expected format. Hash and array references are encoded as JSON.
 
 =head1 SEE ALSO
 

@@ -14,7 +14,7 @@ revision currently implemented is `2026-07-28`.
 
   * Tool calling, prompts, resources and resource templates
   * Argument completion for prompts and resource templates
-  * Agent Skills, served with the Skills extension
+  * Agent Skills, served with the Skills extension (experimental)
   * Streamable HTTP and Stdio transports
   * Stateless protocol, with no handshake and no session to keep alive
   * Routing header validation, so gateways and servers can never disagree about what was called

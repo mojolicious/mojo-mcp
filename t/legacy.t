@@ -18,6 +18,11 @@ $server->tool(
   input_schema => {type => 'object', properties => {msg => {type => 'string'}}, required => ['msg']},
   code         => sub ($tool, $args) {"Echo: $args->{msg}"}
 );
+$server->tool(
+  name         => 'region',
+  input_schema => {type => 'object', properties => {region => {type => 'string', 'x-mcp-header' => 'Region'}}},
+  code         => sub ($tool, $args) {"Region: $args->{region}"}
+);
 $server->prompt(
   name      => 'greet',
   arguments => [{name => 'who', required => \1}],
@@ -69,6 +74,12 @@ subtest 'Tools' => sub {
     ->json_is('/result/content/0/text' => "Invalid arguments for tool 'echo'");
 
   legacy(5, 'tools/call', {name => 'echo', arguments => 'hi'})->status_is(200)->json_is('/error/code' => -32602);
+};
+
+subtest 'Tool with header parameters' => sub {
+  legacy(6, 'tools/call', {name => 'region', arguments => {region => 'eu'}})
+    ->status_is(200)
+    ->json_is('/result/content/0/text' => 'Region: eu', 'old clients do not send the header');
 };
 
 subtest 'Prompts and resources' => sub {
@@ -144,7 +155,7 @@ subtest 'Current clients are unaffected' => sub {
 subtest 'Capabilities' => sub {
   my $server     = MCP::Server->new;
   my $initialize = sub {
-    my $context = MCP::Server::Context->new(legacy => '2025-11-25');
+    my $context = MCP::Server::Context->new(protocol_version => '2025-11-25');
     return $server->handle({jsonrpc => '2.0', id => 1, method => 'initialize'}, $context)->{result}{capabilities};
   };
   is_deeply $initialize->(), {}, 'no capabilities';

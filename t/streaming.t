@@ -6,6 +6,7 @@ use Mojolicious::Lite;
 use Test::Mojo;
 use MCP::Client;
 use MCP::Constants qw(META_SUBSCRIPTION_ID METHOD_NOT_FOUND);
+use MCP::Exception;
 use MCP::Server;
 use MCP::Server::Transport::HTTP;
 use Mojo::IOLoop;
@@ -181,6 +182,35 @@ subtest 'Failed subscription' => sub {
     $other->listen({toolsListChanged => true}, sub ($message) {1});
   };
   like $@, qr/^Error $code: Method 'subscriptions\/listen' not found/, 'right error';
+};
+
+subtest 'Notifications of a tool that is not asynchronous' => sub {
+  my $server = MCP::Server->new;
+  $server->tool(
+    name => 'count',
+    code => sub ($tool, $args) {
+      $tool->context->notify_progress($_) for 1 .. 3;
+      MCP::Exception->throw_error(-1, 'Rejected', status => 400) if $args->{fail};
+      return 'done';
+    }
+  );
+  $t->app->routes->any('/count' => $server->to_action);
+  my $client = MCP::Client->new(ua => $t->ua, url => '/count');
+
+  my @progress;
+  my $options = {progress => sub ($progress, @) { push @progress, $progress }};
+  is $client->call_tool('count', {}, $options)->{content}[0]{text}, 'done', 'right result';
+  is_deeply \@progress, [1, 2, 3], 'right order';
+
+  my $code;
+  $t->ua->once(
+    start => sub ($ua, $tx) {
+      $tx->on(finish => sub ($tx) { $code = $tx->res->code });
+    }
+  );
+  eval { $client->call_tool('count', {fail => 1}, $options) };
+  is $@->message, 'Rejected', 'right error';
+  is $code,       400,        'status is more important than the notifications';
 };
 
 done_testing;

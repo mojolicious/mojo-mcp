@@ -8,7 +8,7 @@ use MCP::Constants qw(INTERNAL_ERROR INVALID_PARAMS INVALID_REQUEST META_CLIENT_
 use MCP::Exception;
 use MCP::Server;
 use MCP::Server::Context;
-use Mojo::JSON qw(true);
+use Mojo::JSON qw(encode_json true);
 use Mojo::Promise;
 
 package TestTransport {
@@ -18,6 +18,8 @@ package TestTransport {
 
   sub can_notify ($self) {1}
 
+  sub handle_error ($self, $err, $context) { push @{$self->log}, $err->code }
+
   sub handle_notification ($self, $notification, $context) { push @{$self->log}, $notification->{method} }
 
   sub prepare_request ($self, $request, $context) {
@@ -26,6 +28,14 @@ package TestTransport {
   }
 
   sub validate_tool_call ($self, $tool, $args, $context) { push @{$self->log}, $tool->name }
+}
+
+package ErrorTransport {
+  use Mojo::Base 'MCP::Server::Transport', -signatures;
+
+  has 'err';
+
+  sub handle_error ($self, $err, $context) { $self->err($err) }
 }
 
 sub handle ($server, $method, $params = {}, $context = MCP::Server::Context->new) {
@@ -95,9 +105,9 @@ subtest 'Discovery' => sub {
 subtest 'Malformed requests' => sub {
   my $server = MCP::Server->new;
   my $error  = sub ($request) {
-    my $context  = MCP::Server::Context->new;
-    my $response = $server->handle($request, $context);
-    is $context->status, 400, 'right status';
+    my $transport = ErrorTransport->new;
+    my $response  = $server->handle($request, MCP::Server::Context->new(transport => $transport));
+    is $transport->err->status, 400, 'right status';
     return $response;
   };
 
@@ -119,24 +129,29 @@ subtest 'Malformed requests' => sub {
 subtest 'Exceptions' => sub {
   my $server = MCP::Server->new;
   my $throw  = sub { MCP::Exception->throw_error(-5, 'No such project', data => {id => 23}, status => 400) };
-  $server->tool(name => 'sync',  code => $throw);
+  $server->tool(name => 'sync', code => $throw);
   $server->tool(name => 'async', code => sub ($tool, $args) { Mojo::Promise->resolve->then($throw) });
-  $server->tool(name => 'die',   code => sub ($tool, $args) { die "secret\n" });
+  $server->prompt(name => 'die', code => sub ($prompt, $args) { die "secret\n" });
   $server->log->level('fatal');
 
-  my $error    = {code => -5, message => 'No such project', data => {id => 23}};
-  my $context  = MCP::Server::Context->new;
-  my $response = handle($server, 'tools/call', {name => 'sync'}, $context);
+  my $error     = {code => -5, message => 'No such project', data => {id => 23}};
+  my $transport = ErrorTransport->new;
+  my $context   = MCP::Server::Context->new(transport => $transport);
+  my $response  = handle($server, 'tools/call', {name => 'sync'}, $context);
   is_deeply $response->{error}, $error, 'right error';
-  is $context->status, 400, 'right status';
+  is $transport->err->status, 400, 'transport has been told';
 
-  handle($server, 'tools/call', {name => 'async'})->then(sub ($result) {
+  $transport->err(undef);
+  handle($server, 'tools/call', {name => 'async'}, $context)->then(sub ($result) {
     $response = $result;
   })->wait;
   is_deeply $response->{error}, $error, 'right error from promise';
+  is $transport->err->status, 400, 'transport has been told';
 
-  is_deeply handle($server, 'tools/call', {name => 'die'})->{error},
+  $transport->err(undef);
+  is_deeply handle($server, 'prompts/get', {name => 'die'}, $context)->{error},
     {code => INTERNAL_ERROR, message => 'Internal error'}, 'other exceptions are not exposed';
+  is $transport->err->message, 'Internal error', 'not even to the transport';
 };
 
 subtest 'Prompt arguments' => sub {
@@ -149,6 +164,35 @@ subtest 'Prompt arguments' => sub {
   my $get = sub ($args) { handle($server, 'prompts/get', {name => 'greet', arguments => $args}) };
   is $get->({who => 'you'})->{result}{messages}[0]{content}{text}, 'Hi you',            'prompt called';
   is $get->({how => 'now'})->{error}{message},                     'Invalid arguments', 'right error';
+};
+
+subtest 'Plain data' => sub {
+  my $server = MCP::Server->new;
+  $server->prompt(name => 'data', code => sub ($prompt, $args) { {messages => 'x'} });
+  $server->prompt(
+    name => 'options',
+    code => sub ($prompt, $args) {
+      my $options = {annotations => {priority => 1}, description => 'Test', role => 'assistant'};
+      return $prompt->text_prompt([1], $options);
+    }
+  );
+  $server->prompt(name => 'old', code => sub ($prompt, $args) { $prompt->text_prompt('x', 'assistant') });
+  $server->resource(uri => 'file:///data',   code => sub ($resource) { {contents => 'x'} });
+  $server->resource(uri => 'file:///number', code => sub ($resource) {23});
+  $server->log->level('fatal');
+
+  my $prompt = sub ($name) { handle($server, 'prompts/get', {name => $name}) };
+  is $prompt->('data')->{result}{messages}[0]{content}{text}, '{"messages":"x"}', 'prompt';
+  my $result = $prompt->('options')->{result};
+  is_deeply $result->{messages},
+    [{role => 'assistant', content => {type => 'text', text => '[1]', annotations => {priority => 1}}}],
+    'prompt with options';
+  is $result->{description},          'Test',         'right description';
+  is $prompt->('old')->{error}{code}, INTERNAL_ERROR, 'role is an option';
+
+  my $resource = sub ($uri) { handle($server, 'resources/read', {uri => $uri})->{result}{contents}[0]{text} };
+  is $resource->('file:///data'),                  '{"contents":"x"}', 'resource';
+  is encode_json([$resource->('file:///number')]), '["23"]',           'text is always a string';
 };
 
 subtest 'No result' => sub {
@@ -167,7 +211,7 @@ subtest 'Custom transport' => sub {
   is handle($server, 'tools/call',   {name => 'echo'}, $context->())->{result}{content}[0]{text}, 'echo', 'tool called';
   is handle($server, 'prompts/list', {}, $context->())->{error}{message}, 'Rejected', 'rejected by transport';
   is $server->handle({jsonrpc => '2.0', method => 'notifications/foo'}, $context->()), undef, 'no response';
-  is_deeply $transport->log, ['tools/call', 'echo', 'prompts/list', 'notifications/foo'], 'right hooks';
+  is_deeply $transport->log, ['tools/call', 'echo', 'prompts/list', -1, 'notifications/foo'], 'right hooks';
 
   my @messages;
   my $subscription

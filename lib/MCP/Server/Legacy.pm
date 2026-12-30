@@ -3,13 +3,17 @@ use Mojo::Base 'Exporter', -signatures;
 
 use MCP::Constants qw(META_PROTOCOL_VERSION);
 
-our @EXPORT_OK = qw(legacy_context legacy_request legacy_result);
+our @EXPORT_OK = qw(is_legacy legacy_context legacy_request legacy_result);
 
 my @VERSIONS = ('2024-10-07', '2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25');
 
+sub is_legacy ($version) {
+  return defined $version && (grep { $_ eq $version } @VERSIONS) ? 1 : 0;
+}
+
 sub legacy_context ($params, $context) {
   my $meta = $params->{_meta} // {};
-  $context->client_capabilities({})->client_info({})->protocol_version($context->legacy);
+  $context->client_capabilities({})->client_info({});
   $context->progress_token($meta->{progressToken}) if defined $meta->{progressToken};
   return $context;
 }
@@ -20,12 +24,12 @@ sub legacy_request ($version, $request) {
   # The handshake exists only in legacy revisions, so answer it with the closest version we can serve
   if (($request->{method} // '') eq 'initialize') {
     my $requested = $params->{protocolVersion} // '';
-    return (grep { $_ eq $requested } @VERSIONS) ? $requested : $VERSIONS[-1];
+    return is_legacy($requested) ? $requested : $VERSIONS[-1];
   }
 
   return undef if $params->{_meta}{+META_PROTOCOL_VERSION};
   return $VERSIONS[-1] unless defined $version;
-  return (grep { $_ eq $version } @VERSIONS) ? $version : undef;
+  return is_legacy($version) ? $version : undef;
 }
 
 sub legacy_result ($server, $method, $version, $kinds) {
@@ -58,11 +62,20 @@ MCP::Server::Legacy - Fallback for clients speaking a previous protocol version
 L<MCP::Server::Legacy> answers the C<initialize> handshake of clients speaking a protocol revision older than
 L<MCP::Constants/"PROTOCOL_VERSION">, so they can still list and call tools, prompts and resources while the
 ecosystem catches up. Nothing beyond that is supported, in particular no notifications and no multi round-trip
-requests. It is a temporary convenience and will be removed again in a future release.
+requests.
+
+This is a temporary convenience, and exempt from all promises about backwards compatibility. It can be removed in any
+release, so do not use this module directly.
 
 =head1 FUNCTIONS
 
 L<MCP::Server::Legacy> implements the following functions, which can be imported individually.
+
+=head2 is_legacy
+
+  my $bool = is_legacy('2025-11-25');
+
+Returns true if this is a protocol revision that is only supported by the fallback.
 
 =head2 legacy_context
 

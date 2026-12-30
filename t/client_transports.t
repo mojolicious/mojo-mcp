@@ -50,8 +50,11 @@ for my $name (sort keys %transports) {
     subtest 'Errors' => sub {
       my $response = $client->send_request($client->build_request('foo'));
       is $response->{error}{code}, METHOD_NOT_FOUND, 'error response';
-      eval { $client->call_tool('fail') };
+      eval { $client->get_prompt('fail') };
       like $@, qr/^Error -32603: Internal error at \Q@{[__FILE__]}\E line \d+/, 'right error';
+      my $result = $client->call_tool('fail');
+      ok $result->{isError}, 'is an error';
+      is text($result), "Tool 'fail' failed", 'right message';
       eval { $client->call_tool('missing') };
       isa_ok $@, 'MCP::Client::Exception', 'right exception';
     };

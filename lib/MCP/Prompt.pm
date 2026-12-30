@@ -12,8 +12,11 @@ sub entry ($self) {
   return $self->_entry({name => $self->name, description => $self->description, arguments => $self->arguments});
 }
 
-sub text_prompt ($self, $text, $role = 'user', $description = undef) {
-  my $result = {messages => [{role => $role, content => {type => 'text', text => "$text"}}]};
+sub text_prompt ($self, $text, $options = {}) {
+  my ($annotations, $description, $role) = @{$self->_options($options)}{qw(annotations description role)};
+  my $content = {type => 'text', text => $self->_text($text)};
+  $content->{annotations} = $annotations if $annotations;
+  my $result = {messages => [{role => $role // 'user', content => $content}]};
   $result->{description} = $description if defined $description;
   return $result;
 }
@@ -27,7 +30,7 @@ sub validate_input ($self, $args) {
 }
 
 sub _type_check ($self, $result) {
-  return $result if ref $result eq 'HASH' && (exists $result->{messages} || exists $result->{resultType});
+  return $result if ref $result eq 'HASH' && (ref $result->{messages} eq 'ARRAY' || exists $result->{resultType});
   return $self->text_prompt($result);
 }
 
@@ -101,10 +104,33 @@ The entry for this prompt in the C<prompts/list> result.
 =head2 text_prompt
 
   my $result = $prompt->text_prompt('Some text');
-  my $result = $prompt->text_prompt('Some text', $role);
-  my $result = $prompt->text_prompt('Some text', $role, $description);
+  my $result = $prompt->text_prompt('Some text', {role => 'assistant'});
 
-Returns a text prompt in the expected format.
+Returns a text prompt in the expected format. Hash and array references are encoded as JSON.
+
+These options are currently available:
+
+=over 2
+
+=item annotations
+
+  annotations => {audience => ['user']}
+
+Annotations for the text.
+
+=item description
+
+  description => 'Mentor for Perl beginners'
+
+Description of the prompt.
+
+=item role
+
+  role => 'assistant'
+
+Role of the message, defaults to C<user>.
+
+=back
 
 =head2 validate_input
 

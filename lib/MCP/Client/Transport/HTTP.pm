@@ -15,9 +15,9 @@ has url     => 'http://localhost:3000/mcp';
 
 sub cancel ($self, $id) { $self->_finish($id, undef) }
 
-sub send_p ($self, $message, $cb, $tool = undef) {
+sub send_p ($self, $message, $cb, $options = {}) {
   my $ua = $self->ua;
-  my $tx = $ua->build_tx(POST => $self->url => $self->_headers($message, $tool) => json => $message);
+  my $tx = $ua->build_tx(POST => $self->url => $self->_headers($message, $options->{tool}) => json => $message);
 
   my $promise = Mojo::Promise->new;
   my $id      = $message->{id} // '';

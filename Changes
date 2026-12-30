@@ -9,6 +9,22 @@
   - Request state that was tampered with, has expired, or belongs to a different primitive or principal is now answered
     with an INVALID_PARAMS error, as the specification requires. This is a breaking change for code that relied on
     request_state returning undef in those cases to ask again.
+  - Request state is now only valid together with the same arguments, as the specification recommends. This is a
+    breaking change for clients that change the arguments when they repeat a request.
+  - Exceptions in tools are now reported as a tool execution error with isError set, instead of an INTERNAL_ERROR error,
+    so the model learns about them. This is a breaking change. MCP::Exception objects are still JSON-RPC errors.
+  - The result methods of MCP::Tool now have an is_error option, instead of an argument after the options. This is a
+    breaking change. The old arguments throw an exception.
+  - The text_prompt method of MCP::Prompt now has role and description options, instead of two arguments. This is a
+    breaking change. The old arguments throw an exception.
+  - Tools with an output schema that return anything other than a result now get structured content, which has to match
+    the schema. This is a breaking change.
+  - Removed buffer, insufficient_scope, legacy, raw_request_state, state_binding, state_secret, state_timeout, and
+    status attributes, and flush and seal_state methods from MCP::Server::Context. This is a breaking change for custom
+    transports, which can use the new handle_error method of MCP::Server::Transport instead of insufficient_scope and
+    status. The request_state method is now an attribute.
+  - The notify method of MCP::Server::Context now returns undef if there is no stream, instead of queueing the
+    notification. This is a breaking change for custom transports.
   - Requests with an Origin header are now only accepted from localhost, unless origins has been set in
     MCP::Server::Transport::HTTP, as the specification requires. This is a breaking change for servers used by web
     pages from other origins, which have to be listed now.
@@ -46,7 +62,7 @@
   - Added support for resource update notifications, with a notify_resource_updated method in MCP::Server.
   - Added support for the Skills extension, with a new MCP::Skill class, a skill method, skills attribute and event in
     MCP::Server, and get_skill, list_skills, and read_directory methods in MCP::Client. Note that the
-    extension is still in beta.
+    extension is still in beta, so all of this is EXPERIMENTAL.
   - Added non-blocking variants for all methods of MCP::Client that make requests, such as call_tool_p.
   - Added client transports for stdio servers, and for MCP::Server objects in the same process, with new
     MCP::Client::Transport, MCP::Client::Transport::HTTP, MCP::Client::Transport::Memory, and
@@ -67,9 +83,15 @@
   - Added add_subscription and remove_subscription methods, and a subscriptions attribute to MCP::Server.
   - Added filter_resources and notify methods to MCP::Server::Subscription.
   - Added input_response and missing_capabilities methods to MCP::Server::Context.
+  - Added an MCP::Server::RequestState class.
+  - Added a scopes attribute to MCP::Exception.
+  - Added annotations option to all result methods of MCP::Tool, and the text_prompt method of MCP::Prompt.
   - Added a cache_hints method to MCP::Primitive, and entry methods to MCP::Prompt, MCP::Resource,
     MCP::ResourceTemplate, and MCP::Tool.
-  - Added can_notify, handle_notification, prepare_request, and validate_tool_call methods to MCP::Server::Transport.
+  - Added can_notify, handle_error, handle_notification, prepare_request, and validate_tool_call methods to
+    MCP::Server::Transport.
+  - Hash and array references returned by tools, prompts, and resources are now encoded as JSON, instead of values like
+    HASH(0x5581d0a3c2a0).
   - Resources that return undef are now answered with an INVALID_PARAMS error, instead of a result without content.
   - Improved MCP::Server::Transport::Stdio to handle other requests while a promise is pending, so asynchronous tools
     can be cancelled. Not available on Windows.

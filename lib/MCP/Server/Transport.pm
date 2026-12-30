@@ -5,6 +5,8 @@ has 'server';
 
 sub can_notify ($self) {0}
 
+sub handle_error ($self, $err, $context) { }
+
 sub handle_notification ($self, $notification, $context) { }
 
 sub prepare_request ($self, $request, $context) { }
@@ -53,6 +55,13 @@ Returns true if the transport can send notifications that do not belong to a req
 L<MCP::Server::Subscription> objects from L<MCP::Server/"handle">, which need a
 L<stream|MCP::Server::Subscription/"stream"> before they are passed to L<MCP::Server/"add_subscription">. Defaults to
 false.
+
+=head2 handle_error
+
+  $transport->handle_error($err, $context);
+
+Called by L<MCP::Server/"handle"> with an L<MCP::Exception> object for every request that is answered with a JSON-RPC
+error. Does nothing by default.
 
 =head2 handle_notification
 

@@ -131,6 +131,8 @@ L<MCP::Skill> is a container for L<Agent Skills|https://agentskills.io>, served 
 L<Skills extension|https://modelcontextprotocol.io/extensions/skills/overview> of the Model Context Protocol. A skill is
 a directory with a C<SKILL.md> file containing instructions for the model, and optional supporting files.
 
+Note that this module is B<EXPERIMENTAL> and might change without warning, because the extension is still in beta!
+
 =head1 ATTRIBUTES
 
 L<MCP::Skill> inherits all attributes from L<MCP::Primitive> and implements the following new ones.

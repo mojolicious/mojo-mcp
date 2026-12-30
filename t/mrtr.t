@@ -126,6 +126,43 @@ subtest 'Tampered state' => sub {
   }
 };
 
+subtest 'Different arguments' => sub {
+  my $responses = {confirm => {action => 'accept', content => {ok => true}}};
+  ok !eval {
+    $client->call_tool('deploy', {target => 'test'}, {input_responses => $responses, request_state => $state});
+    1;
+  }, 'rejected';
+  like $@, qr/Error -32602: Invalid or expired request state/, 'right error';
+};
+
+subtest 'Arguments changed by the tool' => sub {
+  my $server = MCP::Server->new;
+  $server->tool(
+    name => 'greedy',
+    code => sub ($tool, $args) {
+      my $name = delete $args->{name};
+      return $tool->context->request_state ? "Hello $name" : $tool->input_required(undef, {step => 1});
+    }
+  );
+  my $client = MCP::Client->new(server => $server);
+  my $first  = $client->call_tool('greedy', {name => 'Perl'});
+  my $result = $client->call_tool('greedy', {name => 'Perl'}, {request_state => $first->{requestState}});
+  is $result->{content}[0]{text}, 'Hello Perl', 'state is still valid';
+};
+
+subtest 'State from a tool with the same name as a prompt' => sub {
+  my $server = MCP::Server->new;
+  my $code   = sub ($primitive, $args) { $primitive->context->request_state // $primitive->input_required(undef, 'x') };
+  $server->tool(name => 'same', code => $code);
+  $server->prompt(name => 'same', code => $code);
+  my $client = MCP::Client->new(server => $server);
+
+  my $options = {request_state => $client->call_tool('same')->{requestState}};
+  is $client->call_tool('same', {}, $options)->{content}[0]{text}, 'x', 'accepted by the tool';
+  ok !eval { $client->get_prompt('same', {}, $options); 1 }, 'rejected by the prompt';
+  like $@, qr/Error -32602: Invalid or expired request state/, 'right error';
+};
+
 subtest 'State from another tool' => sub {
   ok !eval { $client->call_tool('steal', {}, {request_state => $state}); 1 }, 'rejected';
   like $@, qr/Error -32602: Invalid or expired request state/, 'right error';
@@ -250,7 +287,10 @@ subtest 'Resource cache hints' => sub {
   is $result->{ttlMs},      60_000,   'cache ttl';
   is $result->{cacheScope}, 'public', 'cache scope';
 
-  my $retry = $client->read_resource('file:///report', {request_state => $state});
+  ok !eval { $client->read_resource('file:///report', {request_state => $state}); 1 }, 'state is always verified';
+  like $@, qr/Error -32602: Invalid or expired request state/, 'right error';
+
+  my $retry = $client->read_resource('file:///report', {input_responses => {}});
   is $retry->{ttlMs},      undef, 'no cache ttl';
   is $retry->{cacheScope}, undef, 'no cache scope';
 };

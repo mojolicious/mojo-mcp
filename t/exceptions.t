@@ -8,11 +8,13 @@ use MCP::Client;
 use MCP::Constants qw(INTERNAL_ERROR INVALID_PARAMS INVALID_REQUEST META_CLIENT_CAPABILITIES),
   qw(META_PROTOCOL_VERSION MISSING_CLIENT_CAPABILITY PROTOCOL_VERSION);
 use MCP::Server;
+use Mojo::JSON qw(true);
 use Mojo::Promise;
 
 my $server = MCP::Server->new;
-$server->tool(name => 'boom',       code => sub ($tool, $args) { die "kaboom in /secret/path.pm line 23\n" });
-$server->tool(name => 'boom_async', code => sub ($tool, $args) { Mojo::Promise->reject('async kaboom') });
+$server->tool(name => 'boom',        code => sub ($tool, $args) { die "kaboom in /secret/path.pm line 23\n" });
+$server->tool(name => 'boom_async',  code => sub ($tool, $args) { Mojo::Promise->reject('async kaboom') });
+$server->tool(name => 'boom_silent', code => sub ($tool, $args) { Mojo::Promise->reject });
 $server->tool(
   name => 'boom_late',
   code => sub ($tool, $args) {
@@ -28,8 +30,8 @@ $server->tool(
 $server->prompt(name => 'boom', code => sub ($prompt, $args) { die "prompt kaboom\n" });
 $server->resource(uri => 'file:///boom', name => 'boom', code => sub ($resource) { die "resource kaboom\n" });
 
-$server->on(
-  tools => sub ($server, $tools, $context) { die "hook kaboom\n" if $context->client_info->{name} eq 'Boom' });
+$server->on(tools =>
+    sub ($server, $tools, $context) { die "hook kaboom\n" if (($context->client_info // {})->{name} // '') eq 'Boom' });
 
 app->log->level('fatal');
 any '/mcp' => $server->to_action;
@@ -48,14 +50,11 @@ my $t      = Test::Mojo->new;
 my $client = MCP::Client->new(ua => $t->ua, url => $t->ua->server->url->path('/mcp'));
 
 subtest 'Tool exceptions' => sub {
-  eval { $client->call_tool('boom') };
-  like $@, qr/^Error -32603: Internal error/, 'internal error';
-
-  eval { $client->call_tool('boom_async') };
-  like $@, qr/^Error -32603: Internal error/, 'rejected promise';
-
-  eval { $client->call_tool('boom_late') };
-  like $@, qr/^Error -32603: Internal error/, 'exception in a promise';
+  for my $name (qw(boom boom_async boom_late boom_silent)) {
+    my $result = $client->call_tool($name);
+    is_deeply $result->{content}, [{type => 'text', text => "Tool '$name' failed"}], "right message from $name";
+    ok $result->{isError}, 'is an error';
+  }
 };
 
 subtest 'Exceptions outside the primitive' => sub {
@@ -66,7 +65,7 @@ subtest 'Exceptions outside the primitive' => sub {
   eval { $boom->list_tools };
   like $@, qr/^Error -32603: Internal error/, 'dying event handler';
 
-  is scalar @{$client->list_tools->{tools}}, 5, 'other callers are unaffected';
+  is scalar @{$client->list_tools->{tools}}, 6, 'other callers are unaffected';
 };
 
 subtest 'Prompt and resource exceptions' => sub {
@@ -79,11 +78,14 @@ subtest 'Prompt and resource exceptions' => sub {
 
 subtest 'Nothing is leaked' => sub {
   my $meta = {META_PROTOCOL_VERSION() => PROTOCOL_VERSION, 'io.modelcontextprotocol/clientCapabilities' => {}};
-  my $request
-    = {jsonrpc => '2.0', id => 1, method => 'tools/call', params => {name => 'boom', arguments => {}, _meta => $meta}};
-  my $headers = {'MCP-Protocol-Version' => PROTOCOL_VERSION, 'Mcp-Method' => 'tools/call', 'Mcp-Name' => 'boom'};
+  my $post = sub ($method) {
+    my $params  = {name => 'boom', arguments => {}, _meta => $meta};
+    my $headers = {'MCP-Protocol-Version' => PROTOCOL_VERSION, 'Mcp-Method' => $method, 'Mcp-Name' => 'boom'};
+    $t->post_ok('/mcp' => $headers => json => {jsonrpc => '2.0', id => 1, method => $method, params => $params});
+  };
 
-  $t->post_ok('/mcp' => $headers => json => $request)
+  $post->('tools/call')->status_is(200)->json_is('/result/isError' => true)->content_unlike(qr/kaboom|secret/);
+  $post->('prompts/get')
     ->status_is(500)
     ->json_is('/error/code'    => INTERNAL_ERROR)
     ->json_is('/error/message' => 'Internal error')
@@ -129,9 +131,9 @@ subtest 'Exceptions go to the application log' => sub {
   is $server->log, app->log, 'application log adopted';
 
   my $messages = app->log->capture('error');
-  eval { $client->call_tool('boom') };
+  $client->call_tool('boom');
   eval { $client->get_prompt('boom') };
-  like $messages,       qr/\[error\].*MCP request failed: kaboom in \/secret\/path\.pm/, 'tool exception logged';
+  like $messages,       qr/\[error\].*Tool "boom" failed: kaboom in \/secret\/path\.pm/, 'tool exception logged';
   like $messages->[-1], qr/MCP request failed: prompt kaboom/,                           'prompt exception logged';
   undef $messages;
 

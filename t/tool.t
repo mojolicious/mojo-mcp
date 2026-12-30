@@ -1,7 +1,11 @@
 use Mojo::Base -strict, -signatures;
+use utf8;
 
 use Test::More;
+use MCP::Server::Context;
 use MCP::Tool;
+use Mojo::ByteStream;
+use Mojo::Collection;
 use Mojo::JSON qw(false true);
 
 subtest 'Default input schema' => sub {
@@ -118,7 +122,7 @@ subtest 'Output validation' => sub {
   is $invalid->{structuredContent}, undef,                                                 'no structured content';
   is $invalid->{content}[0]{text},  'Structured content does not match the output schema', 'error message';
 
-  my $error = $tool->structured_result({reason => 'whatever'}, 1);
+  my $error = $tool->structured_result({reason => 'whatever'}, {is_error => 1});
   is $error->{isError}, true, 'is an error';
   is_deeply $error->{structuredContent}, {reason => 'whatever'}, 'output schema does not apply to errors';
 
@@ -129,7 +133,7 @@ subtest 'Output validation' => sub {
 subtest 'Results' => sub {
   my $tool = MCP::Tool->new;
   is_deeply $tool->text_result(5), {content => [{type => 'text', text => '5'}], isError => false}, 'text';
-  is_deeply $tool->audio_result('x', {mime_type => 'audio/ogg'}, 1),
+  is_deeply $tool->audio_result('x', {is_error => 1, mime_type => 'audio/ogg'}),
     {content => [{type => 'audio', data => 'eA==', mimeType => 'audio/ogg'}], isError => true}, 'audio';
 
   my $annotations = {audience => ['user']};
@@ -147,14 +151,52 @@ subtest 'Results' => sub {
 
   my $resource = {uri => 'file:///a', mimeType => 'text/plain', text => 'x'};
   is_deeply $tool->resource_result('file:///a', 'x'),
-    {content => [{type => 'resource', resource => $resource, annotations => {}}], isError => false}, 'text resource';
+    {content => [{type => 'resource', resource => $resource}], isError => false}, 'text resource';
 
   $resource = {uri => 'file:///a', mimeType => 'application/octet-stream', blob => '/w=='};
-  is_deeply $tool->resource_result('file:///a', "\xff", {annotations => $annotations, binary => 1}, 1),
+  is_deeply $tool->resource_result('file:///a', "\xff", {annotations => $annotations, binary => 1, is_error => 1}),
     {content => [{type => 'resource', resource => $resource, annotations => $annotations}], isError => true},
     'binary resource';
   is $tool->resource_result('file:///a', 'x', {mime_type => 'text/html'})->{content}[0]{resource}{mimeType},
     'text/html', 'custom MIME type';
+
+  is_deeply $tool->$_('x', {annotations => $annotations})->{content}[0]{annotations}, $annotations, "annotations for $_"
+    for qw(audio_result text_result);
+  is_deeply $tool->structured_result({}, {annotations => $annotations})->{content}[0]{annotations}, $annotations,
+    'annotations for structured_result';
+};
+
+subtest 'Invalid options' => sub {
+  my $tool = MCP::Tool->new;
+  for my $name (qw(audio_result image_result resource_link_result structured_result text_result)) {
+    eval { $tool->$name('x', 1) };
+    like $@, qr/^Options have to be a hash reference.* at \Q@{[__FILE__]}\E/, "right error from $name";
+  }
+  ok !eval { $tool->resource_result('file:///a', 'x', 1); 1 }, 'error from resource_result';
+  ok !eval { $tool->image_result('x', {}, 1);             1 }, 'too many arguments';
+};
+
+subtest 'Plain data' => sub {
+  my $call = sub ($value, %args) {
+    return MCP::Tool->new(%args, code => sub ($tool, $args) {$value})->call({}, MCP::Server::Context->new);
+  };
+  my $text = sub (@args) { $call->(@args)->{content}[0]{text} };
+  is $text->({name => '♥', list => [1, 2]}), '{"list":[1,2],"name":"♥"}', 'hash';
+  is $text->([{a => 1}]),                    '[{"a":1}]',                 'array';
+  is $text->({content => 'x'}),              '{"content":"x"}',           'hash that looks like a result';
+  is $text->(Mojo::Collection->new(1, 2)),   '[1,2]',                     'object with JSON representation';
+  is $text->(Mojo::ByteStream->new('test')), 'test',                      'other object';
+  is $text->(23),                            '23',                        'number';
+  is $text->(undef),                         '',                          'nothing';
+
+  my $result = $call->(my $custom = {content => []});
+  is $result, $custom, 'results are not changed';
+
+  my %schema = (output_schema => {type => 'object', properties => {count => {type => 'integer'}}});
+  is_deeply $call->({count => 23}, %schema)->{structuredContent}, {count => 23}, 'structured content';
+  is $text->({count => 23}, %schema),             '{"count":23}', 'also as text';
+  is $call->({count => 'x'}, %schema)->{isError}, true,           'does not match the schema';
+  is_deeply $call->([1], output_schema => {type => 'array'})->{structuredContent}, [1], 'array';
 };
 
 done_testing;

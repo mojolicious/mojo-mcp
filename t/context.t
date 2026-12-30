@@ -2,34 +2,7 @@ use Mojo::Base -strict, -signatures;
 
 use Test::More;
 
-use MCP::Constants qw(INVALID_PARAMS);
 use MCP::Server::Context;
-
-subtest 'Request state' => sub {
-  my %defaults = (principal => 'alice', state_binding => 'tools/call', state_secret => 'secret');
-  my $state    = MCP::Server::Context->new(%defaults)->seal_state({step => 2});
-  my $unseal   = sub ($state, %args) {
-    my $result = eval { MCP::Server::Context->new(%defaults, %args, raw_request_state => $state)->request_state };
-    return $result unless my $err = $@;
-    isa_ok $err, 'MCP::Exception', 'right exception';
-    is $err->code, INVALID_PARAMS, 'right code';
-    return $err->message;
-  };
-
-  my $invalid = 'Invalid or expired request state';
-  is_deeply $unseal->($state), {step => 2}, 'right state';
-  is $unseal->(undef),                                  undef,    'no state';
-  is $unseal->("X$state"),                              $invalid, 'changed payload';
-  is $unseal->("${state}X"),                            $invalid, 'changed signature';
-  is $unseal->('nonsense'),                             $invalid, 'wrong format';
-  is $unseal->($state, principal => 'bob'),             $invalid, 'wrong principal';
-  is $unseal->($state, principal => undef),             $invalid, 'no principal';
-  is $unseal->($state, state_binding => 'prompts/get'), $invalid, 'wrong binding';
-  is $unseal->($state, state_secret => 'other'),        $invalid, 'wrong secret';
-
-  my $expired = MCP::Server::Context->new(%defaults, state_timeout => -1)->seal_state({step => 2});
-  is $unseal->($expired), $invalid, 'expired';
-};
 
 subtest 'Input responses' => sub {
   is(MCP::Server::Context->new->input_response('a'), undef, 'no responses');
@@ -53,10 +26,10 @@ subtest 'Malformed input responses' => sub {
 subtest 'Log levels' => sub {
   my @levels = qw(debug info notice warning error critical alert emergency);
   for my $i (0 .. $#levels) {
-    my $context = MCP::Server::Context->new(log_level => $levels[$i]);
+    my $context = MCP::Server::Context->new(log_level => $levels[$i], stream => sub { });
     is_deeply [grep { $context->notify_log($_ => 'x') } @levels], [@levels[$i .. $#levels]], "minimum $levels[$i]";
   }
-  is(MCP::Server::Context->new->notify_log(emergency => 'x'), undef, 'not requested');
+  is(MCP::Server::Context->new(stream => sub { })->notify_log(emergency => 'x'), undef, 'not requested');
 };
 
 subtest 'Scopes' => sub {
@@ -67,22 +40,19 @@ subtest 'Scopes' => sub {
   is(MCP::Server::Context->new(scopes => ['a'])->has_scope('a', 'b'), 0, 'only one granted');
 };
 
-subtest 'Buffer' => sub {
-  my $context = MCP::Server::Context->new;
-  $context->notify('foo');
-  is $context->flush, 0, 'no stream';
-
+subtest 'Notifications' => sub {
   my @sent;
+  my $context = MCP::Server::Context->new;
+  is $context->notify('foo'), undef, 'no stream';
   $context->stream(sub ($message) {
-    push @sent, $message->{method};
+    push @sent, $message;
   });
-  is $context->flush, 1, 'one notification';
-  $context->notify('bar');
-  is_deeply \@sent, ['foo', 'bar'], 'right order';
+  is $context->notify('foo', {bar => 1}), 1, 'delivered';
+  is_deeply \@sent, [{jsonrpc => '2.0', method => 'foo', params => {bar => 1}}], 'right message';
 };
 
 subtest 'Cancellation' => sub {
-  my $context = MCP::Server::Context->new;
+  my $context = MCP::Server::Context->new(stream => sub { });
   my $events  = 0;
   $context->on(cancelled => sub ($context) { $events++ });
   is $context->is_cancelled, 0, 'not cancelled';
