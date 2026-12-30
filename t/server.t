@@ -129,6 +129,18 @@ subtest 'Exceptions' => sub {
     {code => INTERNAL_ERROR, message => 'Internal error'}, 'other exceptions are not exposed';
 };
 
+subtest 'Prompt arguments' => sub {
+  my $server = MCP::Server->new;
+  my $prompt = $server->prompt(name => 'greet', arguments => [{name => 'who', required => 1}, {name => 'how'}]);
+  $prompt->code(sub ($prompt, $args) {"Hi $args->{who}"});
+  is $prompt->validate_input({who => 'you'}), 1, 'optional argument is missing';
+  is $prompt->validate_input({how => 'now'}), 0, 'required argument is missing';
+
+  my $get = sub ($args) { handle($server, 'prompts/get', {name => 'greet', arguments => $args}) };
+  is $get->({who => 'you'})->{result}{messages}[0]{content}{text}, 'Hi you',            'prompt called';
+  is $get->({how => 'now'})->{error}{message},                     'Invalid arguments', 'right error';
+};
+
 subtest 'No result' => sub {
   my $server = MCP::Server->new;
   $server->prompt(name => 'none', code => sub ($prompt, $args) {return}, completions => {a => sub { return [] }});

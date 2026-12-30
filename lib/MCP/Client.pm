@@ -66,7 +66,7 @@ sub list_tools ($self) {
   $self->{tools} = {};
   for my $info (@{$result->{tools}}) {
     my $tool = MCP::Tool->new(name => $info->{name}, input_schema => $info->{inputSchema});
-    if ($tool->validate_header_params) {
+    unless ($tool->validate_header_params) {
       carp qq{Ignoring tool "$info->{name}" with invalid x-mcp-header annotations};
       next;
     }

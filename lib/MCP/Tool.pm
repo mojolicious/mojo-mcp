@@ -60,7 +60,7 @@ sub resource_link_result ($self, $uri, $options = {}, $is_error = 0) {
 
 sub structured_result ($self, $data, $is_error = 0) {
   return $self->text_result('Structured content does not match the output schema', 1)
-    if !$is_error && $self->validate_output($data);
+    unless $is_error || $self->validate_output($data);
   my $result = $self->text_result(to_json($data), $is_error);
   $result->{structuredContent} = $data;
   return $result;
@@ -72,28 +72,28 @@ sub text_result ($self, $text, $is_error = 0) {
 
 sub validate_header_params ($self) {
   my $params = $self->header_params;
-  return 1 if @$params != _count_headers($self->input_schema);
+  return 0 if @$params != _count_headers($self->input_schema);
 
   my %seen;
   for my $param (@$params) {
-    return 1 unless $param->{name} =~ /^[!#\$%&'*+\-.^_`|~0-9A-Za-z]+\z/;
-    return 1 unless $param->{type} =~ /^(?:boolean|integer|string)\z/;
-    return 1 if $seen{lc $param->{name}}++;
+    return 0 unless $param->{name} =~ /^[!#\$%&'*+\-.^_`|~0-9A-Za-z]+\z/;
+    return 0 unless $param->{type} =~ /^(?:boolean|integer|string)\z/;
+    return 0 if $seen{lc $param->{name}}++;
   }
 
-  return 0;
+  return 1;
 }
 
 sub validate_input ($self, $args) {
   my $schema    = $self->input_schema;
   my $validator = $self->{input_validator} //= $self->_validator($schema);
-  return $validator->evaluate($args, $schema) ? 0 : 1;
+  return $validator->evaluate($args, $schema) ? 1 : 0;
 }
 
 sub validate_output ($self, $data) {
-  return 0 unless my $schema = $self->output_schema;
+  return 1 unless my $schema = $self->output_schema;
   my $validator = $self->{output_validator} //= $self->_validator($schema);
-  return $validator->evaluate($data, $schema) ? 0 : 1;
+  return $validator->evaluate($data, $schema) ? 1 : 0;
 }
 
 sub _count_headers ($schema) {
@@ -340,7 +340,7 @@ Returns a text result in the expected format, optionally marking it as an error.
 
   my $bool = $tool->validate_header_params;
 
-Validates the C<x-mcp-header> annotations in L</"input_schema">. Returns true if validation failed. Names have to be
+Validates the C<x-mcp-header> annotations in L</"input_schema">. Returns true if they are valid. Names have to be
 unique and valid in HTTP headers, and only properties of type C<boolean>, C<integer>, or C<string> that are listed in
 L</"header_params"> may be annotated.
 
@@ -348,7 +348,7 @@ L</"header_params"> may be annotated.
 
   my $bool = $tool->validate_input($args);
 
-Validates the input arguments against L</"input_schema">. Returns true if validation failed. References are only
+Validates the input arguments against L</"input_schema">. Returns true if they are valid. References are only
 resolved as JSON pointers into the schema itself, so a C<$ref> to a remote schema is never fetched over the network
 and simply fails validation.
 
@@ -356,8 +356,8 @@ and simply fails validation.
 
   my $bool = $tool->validate_output($data);
 
-Validates structured content against L</"output_schema">. Returns true if validation failed, and false if the tool
-has no output schema.
+Validates structured content against L</"output_schema">. Returns true if it is valid, or if the tool has no
+output schema.
 
 =head1 SEE ALSO
 

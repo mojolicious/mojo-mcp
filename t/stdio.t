@@ -210,16 +210,16 @@ subtest 'Waiting for a promise in a tool' => sub {
   is $test->request('tools/call', {name => 'wait'})->{result}{content}[0]{text}, 'settled', 'tool can block';
 };
 
-subtest 'Concurrent requests' => sub {
-  my $async = $test->client->build_request('tools/call', {name => 'echo_async', arguments => {msg => 'slow'}});
-  my $sync  = $test->client->build_request('tools/call', {name => 'echo',       arguments => {msg => 'fast'}});
-  $test->write($async);
-  is $test->send($sync)->{id}, $sync->{id},  'fast response first';
-  is $test->read_line->{id},   $async->{id}, 'slow response second';
-};
-
 SKIP: {
-  skip 'Promises block on Windows', 1 if $^O eq 'MSWin32';
+  skip 'Promises block on Windows', 2 if $^O eq 'MSWin32';
+
+  subtest 'Concurrent requests' => sub {
+    my $async = $test->client->build_request('tools/call', {name => 'echo_async', arguments => {msg => 'slow'}});
+    my $sync  = $test->client->build_request('tools/call', {name => 'echo',       arguments => {msg => 'fast'}});
+    $test->write($async);
+    is $test->send($sync)->{id}, $sync->{id},  'fast response first';
+    is $test->read_line->{id},   $async->{id}, 'slow response second';
+  };
 
   subtest 'Cancellation' => sub {
     my $request = $test->client->build_request('tools/call', {name => 'forever'});

@@ -7,25 +7,25 @@ use Mojo::JSON qw(false true);
 subtest 'Default input schema' => sub {
   my $tool = MCP::Tool->new;
 
-  is $tool->validate_input({}),    0, 'empty object is valid';
-  is $tool->validate_input(undef), 1, 'undefined arguments are invalid';
+  is $tool->validate_input({}),    1, 'empty object is valid';
+  is $tool->validate_input(undef), 0, 'undefined arguments are invalid';
 };
 
 subtest 'Required properties' => sub {
   my $tool = MCP::Tool->new(
     input_schema => {type => 'object', properties => {msg => {type => 'string'}}, required => ['msg']});
 
-  is $tool->validate_input({msg => 'hello'}), 0, 'required string is valid';
-  is $tool->validate_input({}),               1, 'missing required property is invalid';
-  is $tool->validate_input({msg => 23}),      1, 'wrong property type is invalid';
+  is $tool->validate_input({msg => 'hello'}), 1, 'required string is valid';
+  is $tool->validate_input({}),               0, 'missing required property is invalid';
+  is $tool->validate_input({msg => 23}),      0, 'wrong property type is invalid';
 };
 
 subtest 'Additional properties' => sub {
   my $tool = MCP::Tool->new(
     input_schema => {type => 'object', properties => {msg => {type => 'string'}}, additionalProperties => false});
 
-  is $tool->validate_input({msg => 'hello'}),             0, 'known property is valid';
-  is $tool->validate_input({msg => 'hello', extra => 1}), 1, 'unknown property is invalid';
+  is $tool->validate_input({msg => 'hello'}),             1, 'known property is valid';
+  is $tool->validate_input({msg => 'hello', extra => 1}), 0, 'unknown property is invalid';
 };
 
 subtest 'Default dialect is JSON Schema 2020-12' => sub {
@@ -34,12 +34,12 @@ subtest 'Default dialect is JSON Schema 2020-12' => sub {
     input_schema => {type => 'object', properties => {pair => {type => 'array', prefixItems => [{type => 'integer'}]}}}
     );
 
-  is $tool->validate_input({pair => [23, 'whatever']}), 0, 'prefixItems satisfied';
-  is $tool->validate_input({pair => ['nope']}),         1, 'prefixItems violated';
+  is $tool->validate_input({pair => [23, 'whatever']}), 1, 'prefixItems satisfied';
+  is $tool->validate_input({pair => ['nope']}),         0, 'prefixItems violated';
 
   my $dependent = MCP::Tool->new(input_schema => {type => 'object', dependentRequired => {a => ['b']}});
-  is $dependent->validate_input({a => 1, b => 2}), 0, 'dependentRequired satisfied';
-  is $dependent->validate_input({a => 1}),         1, 'dependentRequired violated';
+  is $dependent->validate_input({a => 1, b => 2}), 1, 'dependentRequired satisfied';
+  is $dependent->validate_input({a => 1}),         0, 'dependentRequired violated';
 };
 
 subtest 'Explicit dialect' => sub {
@@ -51,7 +51,7 @@ subtest 'Explicit dialect' => sub {
     }
   );
 
-  is $tool->validate_input({pair => ['nope']}), 0, 'prefixItems is not a draft-07 keyword';
+  is $tool->validate_input({pair => ['nope']}), 1, 'prefixItems is not a draft-07 keyword';
 };
 
 subtest 'Unsupported dialect' => sub {
@@ -64,12 +64,12 @@ subtest 'Unsupported dialect' => sub {
 subtest 'References' => sub {
   my $local = MCP::Tool->new(input_schema =>
       {type => 'object', properties => {msg => {'$ref' => '#/$defs/text'}}, '$defs' => {text => {type => 'string'}}});
-  is $local->validate_input({msg => 'hello'}), 0, 'local reference resolved';
-  is $local->validate_input({msg => 23}),      1, 'local reference enforced';
+  is $local->validate_input({msg => 'hello'}), 1, 'local reference resolved';
+  is $local->validate_input({msg => 23}),      0, 'local reference enforced';
 
   my $remote = MCP::Tool->new(
     input_schema => {type => 'object', properties => {msg => {'$ref' => 'https://example.com/schema.json'}}});
-  is $remote->validate_input({msg => 'hello'}), 1, 'network reference is not dereferenced';
+  is $remote->validate_input({msg => 'hello'}), 0, 'network reference is not dereferenced';
 };
 
 subtest 'Composition depth' => sub {
@@ -78,36 +78,36 @@ subtest 'Composition depth' => sub {
     input_schema     => {allOf => [{allOf => [{allOf => [{allOf => [{type => 'object'}]}]}]}]}
   );
 
-  is $tool->validate_input({}), 1, 'schema nested too deeply';
+  is $tool->validate_input({}), 0, 'schema nested too deeply';
 };
 
 subtest 'Header annotations' => sub {
-  my $string  = {type => 'string', 'x-mcp-header' => 'Foo'};
-  my $invalid = sub ($properties, %schema) {
+  my $string = {type => 'string', 'x-mcp-header' => 'Foo'};
+  my $valid  = sub ($properties, %schema) {
     MCP::Tool->new(input_schema => {type => 'object', properties => $properties, %schema})->validate_header_params;
   };
 
-  is $invalid->({}), 0, 'no annotations';
-  is $invalid->({a              => $string, b => {type => 'integer', 'x-mcp-header' => 'Bar'}}), 0, 'different names';
-  is $invalid->({a              => {type => ['boolean', 'null'], 'x-mcp-header' => 'Foo'}}),     0, 'nullable type';
-  is $invalid->({a              => {type => 'object', properties => {b => $string}}}),           0, 'nested property';
-  is $invalid->({'x-mcp-header' => {type => 'string'}}), 0, 'property with the same name';
+  is $valid->({}), 1, 'no annotations';
+  is $valid->({a              => $string, b => {type => 'integer', 'x-mcp-header' => 'Bar'}}), 1, 'different names';
+  is $valid->({a              => {type => ['boolean', 'null'], 'x-mcp-header' => 'Foo'}}),     1, 'nullable type';
+  is $valid->({a              => {type => 'object', properties => {b => $string}}}),           1, 'nested property';
+  is $valid->({'x-mcp-header' => {type => 'string'}}), 1, 'property with the same name';
 
-  is $invalid->({a => $string, b => {type => 'string', 'x-mcp-header' => 'foo'}}), 1, 'same name in different case';
-  is $invalid->({a => {type => 'string', 'x-mcp-header' => ''}}),     1, 'empty name';
-  is $invalid->({a => {type => 'string', 'x-mcp-header' => "a\nb"}}), 1, 'invalid name';
-  is $invalid->({a => {type => 'number', 'x-mcp-header' => 'Foo'}}),  1, 'number is not allowed';
-  is $invalid->({a => {type => ['string', 'number'], 'x-mcp-header' => 'Foo'}}), 1, 'more than one type';
-  is $invalid->({a => {type => 'array', items => $string}}), 1, 'array item';
-  is $invalid->({}, anyOf => [{properties => {a => $string}}]), 1, 'composition keyword';
+  is $valid->({a => $string, b => {type => 'string', 'x-mcp-header' => 'foo'}}), 0, 'same name in different case';
+  is $valid->({a => {type => 'string', 'x-mcp-header' => ''}}),     0, 'empty name';
+  is $valid->({a => {type => 'string', 'x-mcp-header' => "a\nb"}}), 0, 'invalid name';
+  is $valid->({a => {type => 'number', 'x-mcp-header' => 'Foo'}}),  0, 'number is not allowed';
+  is $valid->({a => {type => ['string', 'number'], 'x-mcp-header' => 'Foo'}}), 0, 'more than one type';
+  is $valid->({a => {type => 'array', items => $string}}), 0, 'array item';
+  is $valid->({}, anyOf => [{properties => {a => $string}}]), 0, 'composition keyword';
 };
 
 subtest 'Output validation' => sub {
   my $tool = MCP::Tool->new(
     output_schema => {type => 'object', properties => {count => {type => 'integer'}}, required => ['count']});
 
-  is $tool->validate_output({count => 23}),  0, 'structured content is valid';
-  is $tool->validate_output({count => 'x'}), 1, 'structured content is invalid';
+  is $tool->validate_output({count => 23}),  1, 'structured content is valid';
+  is $tool->validate_output({count => 'x'}), 0, 'structured content is invalid';
 
   my $result = $tool->structured_result({count => 23});
   is $result->{isError}, false, 'not an error';
@@ -123,7 +123,7 @@ subtest 'Output validation' => sub {
   is_deeply $error->{structuredContent}, {reason => 'whatever'}, 'output schema does not apply to errors';
 
   my $schemaless = MCP::Tool->new;
-  is $schemaless->validate_output({whatever => 1}), 0, 'no output schema';
+  is $schemaless->validate_output({whatever => 1}), 1, 'no output schema';
 };
 
 subtest 'Results' => sub {

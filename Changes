@@ -20,6 +20,8 @@
     change for custom transports.
   - The notify_list_changed method of MCP::Server now returns the number of notified clients. This is a breaking
     change.
+  - The validate_input and validate_output methods of MCP::Tool, and the validate_input method of MCP::Prompt, now return
+    true if the value is valid, instead of true if it is not. This is a breaking change.
   - The listen method of MCP::Client now throws an exception if the request fails. This is a breaking change.
   - Invalid JSON is now answered with a JSON-RPC error over HTTP too, and errors no longer have an id if there is none,
     as the specification requires. This is a breaking change.

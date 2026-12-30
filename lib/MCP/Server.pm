@@ -229,7 +229,7 @@ sub _handle_prompts_get ($self, $params, $id, $context) {
   my $args = $params->{arguments} // {};
   _invalid_params("Prompt '$name' not found") unless my $prompt = $self->_find('prompts', 'name', $name, $context);
   $self->_check_scope($prompt, $context);
-  _invalid_params('Invalid arguments') if ref $args ne 'HASH' || $prompt->validate_input($args);
+  _invalid_params('Invalid arguments') unless ref $args eq 'HASH' && $prompt->validate_input($args);
 
   $self->_state($context, $params, 'prompts/get', $name);
   return $prompt->call($args, $context);
@@ -272,7 +272,7 @@ sub _handle_tools_call ($self, $params, $id, $context) {
   _invalid_params('Invalid arguments') unless ref $args eq 'HASH';
 
   # Arguments that fail the input schema are tool execution errors, so the model can correct them
-  return $tool->text_result("Invalid arguments for tool '$name'", 1) if $tool->validate_input($args);
+  return $tool->text_result("Invalid arguments for tool '$name'", 1) unless $tool->validate_input($args);
 
   $self->_state($context, $params, 'tools/call', $name);
   return $tool->call($args, $context);

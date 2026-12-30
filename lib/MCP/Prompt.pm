@@ -21,9 +21,9 @@ sub text_prompt ($self, $text, $role = 'user', $description = undef) {
 sub validate_input ($self, $args) {
   for my $arg (@{$self->arguments}) {
     next     unless $arg->{required};
-    return 1 unless exists $args->{$arg->{name}};
+    return 0 unless exists $args->{$arg->{name}};
   }
-  return 0;
+  return 1;
 }
 
 sub _type_check ($self, $result) {
@@ -110,7 +110,7 @@ Returns a text prompt in the expected format.
 
   my $bool = $prompt->validate_input($args);
 
-Validates the input arguments. Returns true if validation failed.
+Validates the input arguments. Returns true if all required arguments are present.
 
 =head1 SEE ALSO
 
