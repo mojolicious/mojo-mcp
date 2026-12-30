@@ -629,7 +629,8 @@ L<Mojolicious::Controller> for HTTP requests, which is only there for the HTTP t
 what the context actually says, never from what it fails to say, so an unauthenticated request ends up with the
 smallest list rather than the largest.
 
-To keep a primitive visible, but not let everybody use it, replace it with a changed copy.
+To keep a primitive visible, but not let everybody use it, change it instead. The objects are copies made for the
+current request, so other callers are not affected.
 
   $server->on(tools => sub ($server, $tools, $context) {
     my $c    = $context->controller;
@@ -639,20 +640,20 @@ To keep a primitive visible, but not let everybody use it, replace it with a cha
 
       # More access can be requested from the user, so name the missing scope
       if ($tool->name eq 'export_users' && $role ne 'admin') {
-        $tool = $tool->new(%$tool, scopes => ['mcp:export']);
+        $tool->scopes(['mcp:export']);
       }
 
       # A new token would not help, so tell the model about the reason
       elsif ($tool->name eq 'delete_release' && $role ne 'admin') {
-        $tool = $tool->new(%$tool, code => sub ($tool, $args) {
+        $tool->code(sub ($tool, $args) {
           return $tool->text_result('Only admins can delete releases', {is_error => 1});
         });
       }
     }
   });
 
-Never change the objects themselves, such as with C<< $tool->scopes([...]) >>. They are shared by all requests, so the
-change would apply to every other caller as well.
+Always assign new values like that. The data inside of them, such as a property of a schema, is still shared with the
+original. To change something for everybody, use the attributes of the server, such as L<MCP::Server/"tools">.
 
 =head2 Caching
 

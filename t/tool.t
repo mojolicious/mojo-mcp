@@ -7,6 +7,7 @@ use MCP::Tool;
 use Mojo::ByteStream;
 use Mojo::Collection;
 use Mojo::JSON qw(false true);
+use Mojo::Promise;
 
 subtest 'Default input schema' => sub {
   my $tool = MCP::Tool->new;
@@ -128,6 +129,54 @@ subtest 'Output validation' => sub {
 
   my $schemaless = MCP::Tool->new;
   is $schemaless->validate_output({whatever => 1}), 1, 'no output schema';
+};
+
+subtest 'Changed schema' => sub {
+  my $schema = sub ($type, $header, $dialect = undef) {
+    my $schema = {type => 'object', properties => {foo => {type => $type, 'x-mcp-header' => $header}}};
+    $schema->{'$schema'} = $dialect if $dialect;
+    return $schema;
+  };
+  my $check = sub ($tool, $type, $header) {
+    my ($good, $bad) = $type eq 'string' ? ('bar', 23) : (23, 'bar');
+    is $tool->header_params->[0]{name}, $header, 'right header';
+    ok $tool->validate_input({foo => $good}),  'valid input';
+    ok !$tool->validate_input({foo => $bad}),  'invalid input';
+    ok $tool->validate_output({foo => $good}), 'valid output';
+    ok !$tool->validate_output({foo => $bad}), 'invalid output';
+  };
+
+  my $tool = MCP::Tool->new(input_schema => $schema->('string', 'Old'), output_schema => $schema->('string', 'Old'));
+  $check->($tool, 'string', 'Old');
+
+  my $clone = $tool->clone;
+  isa_ok $clone, 'MCP::Tool';
+  $clone->$_($schema->('integer', 'New')) for qw(input_schema output_schema);
+  $check->($clone, 'integer', 'New');
+  $check->($tool,  'string',  'Old');
+
+  $tool->$_($schema->('integer', 'New')) for qw(input_schema output_schema);
+  $check->($tool, 'integer', 'New');
+
+  $tool->$_($schema->('integer', 'New', 'https://example.com/unknown')) for qw(input_schema output_schema);
+  eval { $tool->validate_input({}) };
+  like $@, qr/Unsupported JSON Schema dialect/, 'new dialect is used for input';
+  eval { $tool->validate_output({}) };
+  like $@, qr/Unsupported JSON Schema dialect/, 'new dialect is used for output';
+};
+
+subtest 'Concurrent calls' => sub {
+  my $tool = MCP::Tool->new(
+    code => sub ($tool, $args) {
+      return Mojo::Promise->resolve->then(sub { $tool->context->principal });
+    }
+  );
+  my @promises = map { $tool->call({}, MCP::Server::Context->new(principal => $_)) } qw(foo bar);
+  my @results;
+  Mojo::Promise->all(@promises)->then(sub (@all) {
+    @results = map { $_->[0]{content}[0]{text} } @all;
+  })->wait;
+  is_deeply \@results, ['foo', 'bar'], 'every call has its own context';
 };
 
 subtest 'Results' => sub {

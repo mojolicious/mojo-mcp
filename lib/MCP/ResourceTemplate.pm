@@ -41,7 +41,12 @@ sub new ($class, @args) {
   return $self;
 }
 
-sub _pattern ($self) { return $self->{patterns}{$self->uri_template} //= MCP::URITemplate->new($self->uri_template) }
+sub _pattern ($self) {
+  my $template = $self->uri_template;
+  my $pattern  = $self->{pattern};
+  return $pattern if $pattern && $pattern->template eq $template;
+  return $self->{pattern} = MCP::URITemplate->new($template);
+}
 
 1;
 

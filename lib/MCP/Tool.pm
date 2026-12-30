@@ -34,7 +34,7 @@ sub entry ($self) {
   return $self->_entry($info, annotations => $self->annotations);
 }
 
-sub header_params ($self) { return $self->{header_params} //= _header_params($self->input_schema) }
+sub header_params ($self) { return _header_params($self->input_schema) }
 
 sub image_result ($self, $image, $options = {}) {
   my $mime_type = $self->_options($options)->{mime_type} // 'image/png';
@@ -86,15 +86,13 @@ sub validate_header_params ($self) {
 }
 
 sub validate_input ($self, $args) {
-  my $schema    = $self->input_schema;
-  my $validator = $self->{input_validator} //= $self->_validator($schema);
-  return $validator->evaluate($args, $schema) ? 1 : 0;
+  my $schema = $self->input_schema;
+  return $self->_validator($schema)->evaluate($args, $schema) ? 1 : 0;
 }
 
 sub validate_output ($self, $data) {
   return 1 unless my $schema = $self->output_schema;
-  my $validator = $self->{output_validator} //= $self->_validator($schema);
-  return $validator->evaluate($data, $schema) ? 1 : 0;
+  return $self->_validator($schema)->evaluate($data, $schema) ? 1 : 0;
 }
 
 sub _count_headers ($schema) {

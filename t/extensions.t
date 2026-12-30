@@ -158,6 +158,24 @@ subtest 'Scopes and events' => sub {
   $server->unsubscribe(tools => $cb);
 };
 
+subtest 'Copies' => sub {
+  my $server = MCP::Server->new;
+  $server->tool(name => 'tool');
+  $server->prompt(name => 'prompt');
+  $server->resource(name => 'resource');
+  $server->resource_template(name => 'template');
+
+  my $context = MCP::Server::Context->new;
+  for my $kind (qw(prompts resource_templates resources tools)) {
+    my $original = $server->$kind->[0];
+    my $name     = $original->name;
+    $server->primitives($kind, $context)->[0]->name('changed')->scopes(['mcp:foo']);
+    is $original->name, $name, "$name has not been changed";
+    is_deeply $original->scopes, [], 'no scopes';
+    is $server->primitives($kind, $context)->[0]->name, $name, 'next caller gets the original values';
+  }
+};
+
 subtest 'Memory' => sub {
   my $server = MCP::Server->new;
   $server->extension($_) for qw(Apps Skills MyApp::Extension);

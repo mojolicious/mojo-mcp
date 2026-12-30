@@ -93,7 +93,9 @@ sub notify_resource_updated ($self, $uri) {
 }
 
 sub primitives ($self, $kind, $context) {
-  my $primitives = [@{$self->$kind}];
+
+  # Copies, so changes for one caller can never affect another
+  my $primitives = [map { $_->clone } @{$self->$kind}];
   $self->emit($kind, $primitives, $context);
   return $primitives;
 }
@@ -452,29 +454,29 @@ L<MCP::Server> inherits all events from L<MCP::Implementation> and emits the fol
 
   $server->on(prompts => sub ($server, $prompts, $context) { ... });
 
-Emitted whenever the list of prompts is accessed, and can be used to change it for the current caller. See
-L<MCP/"Per-caller primitives">.
+Emitted whenever the list of prompts is accessed, and can be used to change it for the current caller. All
+objects are copies. See L<MCP/"Per-caller primitives">.
 
 =head2 resource_templates
 
   $server->on(resource_templates => sub ($server, $templates, $context) { ... });
 
-Emitted whenever the list of resource templates is accessed, and can be used to change it for the current caller. See
-L<MCP/"Per-caller primitives">.
+Emitted whenever the list of resource templates is accessed, and can be used to change it for the current caller. All
+objects are copies. See L<MCP/"Per-caller primitives">.
 
 =head2 resources
 
   $server->on(resources => sub ($server, $resources, $context) { ... });
 
-Emitted whenever the list of resources is accessed, and can be used to change it for the current caller. See
-L<MCP/"Per-caller primitives">.
+Emitted whenever the list of resources is accessed, and can be used to change it for the current caller. All
+objects are copies. See L<MCP/"Per-caller primitives">.
 
 =head2 tools
 
   $server->on(tools => sub ($server, $tools, $context) { ... });
 
-Emitted whenever the list of tools is accessed, and can be used to change it for the current caller. See
-L<MCP/"Per-caller primitives">.
+Emitted whenever the list of tools is accessed, and can be used to change it for the current caller. All
+objects are copies. See L<MCP/"Per-caller primitives">.
 
 =head1 ATTRIBUTES
 
@@ -653,8 +655,8 @@ this URI. Returns the number of L</"subscriptions"> that have been notified.
 
 Everything of one kind that exists for the caller of the current request, which is what has been registered with the
 server after it was changed by the matching event in L</"EVENTS">. The kinds are C<prompts>, C<resource_templates>,
-C<resources>, and C<tools>. Scopes are not checked. Note that this method is B<EXPERIMENTAL> and might change without
-warning!
+C<resources>, and C<tools>. All objects are copies, and scopes are not checked. Note that this method is
+B<EXPERIMENTAL> and might change without warning!
 
 =head2 prompt
 

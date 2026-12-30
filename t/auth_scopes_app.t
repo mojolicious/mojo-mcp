@@ -63,10 +63,9 @@ $custom->on(
   tools => sub ($server, $tools, $context) {
     return if $context->controller->stash('role') eq 'admin';
     for my $tool (@$tools) {
-      if ($tool->name eq 'export') { $tool = $tool->new(%$tool, scopes => ['mcp:export']) }
+      if ($tool->name eq 'export') { $tool->scopes(['mcp:export']) }
       else {
-        $tool
-          = $tool->new(%$tool, code => sub ($tool, $args) { $tool->text_result('Only for admins', {is_error => 1}) });
+        $tool->code(sub ($tool, $args) { $tool->text_result('Only for admins', {is_error => 1}) });
       }
     }
   }

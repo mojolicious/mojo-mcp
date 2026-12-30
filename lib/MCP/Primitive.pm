@@ -21,6 +21,9 @@ sub cache_hints ($self) {
   return {cacheScope => @{$self->scopes} ? 'private' : $self->cache_scope, ttlMs => $self->cache_ttl};
 }
 
+# Clones can get other values, so never keep anything derived from an attribute without checking that it still fits
+sub clone ($self) { return bless {%$self}, ref $self }
+
 sub complete ($self, $name, $value, $args, $context) {
   my $copy = $self->_with_context($context);
   my $code = $self->completions->{$name} // sub { [] };
@@ -74,7 +77,11 @@ sub _then ($result, $cb) {
 }
 
 # A copy for every call, so asynchronous code can keep using the context without it leaking into other requests
-sub _with_context ($self, $context) { return bless {%$self, context => $context}, ref $self }
+sub _with_context ($self, $context) {
+  my $copy = $self->clone;
+  $copy->{context} = $context;
+  return $copy;
+}
 
 1;
 
@@ -177,6 +184,13 @@ L<MCP::Primitive> inherits all methods from L<Mojo::Base> and implements the fol
   my $hints = $primitive->cache_hints;
 
 The cache hints for results derived from this primitive, based on L</"cache_scope">, L</"cache_ttl">, and L</"scopes">.
+
+=head2 clone
+
+  my $clone = $primitive->clone;
+
+Return a copy of this primitive, so attributes can be changed without changing the original. Values that are references,
+such as schemas, are shared by both, so assign a new value instead of changing the data inside of them.
 
 =head2 complete
 

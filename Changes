@@ -54,6 +54,9 @@
     clients can ask the user for more access. This is a breaking change for servers that relied on scopes to hide
     primitives, which can use the prompts, resource_templates, resources, and tools events of MCP::Server instead. Lists
     are now only marked as private if there is such an event.
+  - The prompts, resource_templates, resources, and tools events of MCP::Server now get copies of the objects, so they
+    can be changed for the current caller. This is a breaking change for code that used the events to change something
+    for everybody.
   - Removed the oauth_metadata method from MCP::Server, because clients request everything in scopes_supported right
     away, and the specification wants it to be minimal. This is a breaking change. The document can be served as plain
     JSON instead.
@@ -74,6 +77,7 @@
   - Added EXPERIMENTAL support for the Apps extension, with a new MCP::Server::Extension::Apps class.
   - Added request method to MCP::Client, to call any method of a server.
   - Added require_scope method to MCP::Server::Context.
+  - Added clone method to MCP::Primitive.
   - Added non-blocking variants for all methods of MCP::Client that make requests, such as call_tool_p.
   - Added client transports for stdio servers, and for MCP::Server objects in the same process, with new
     MCP::Client::Transport, MCP::Client::Transport::HTTP, MCP::Client::Transport::Memory, and
@@ -113,6 +117,7 @@
   - Fixed a bug where calling to_action more than once disabled notifications for all but the last action.
   - Fixed a bug where arguments of the wrong type were answered with a HEADER_MISMATCH error if they are also sent as a
     header.
+  - Fixed a bug where tools kept using parts of the old schema after input_schema or output_schema have been changed.
   - Fixed a bug where resource templates were missing from the capabilities for legacy clients.
   - Fixed a bug where a notification could enable the legacy fallback for all following stdio requests.
   - Fixed a bug in MCP::Client where error responses that are not JSON-RPC resulted in a Perl error.
