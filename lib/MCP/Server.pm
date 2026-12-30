@@ -5,9 +5,9 @@ use Crypt::PRNG qw(random_bytes);
 use List::Util  qw(first min);
 use Mojo::JSON  qw(false true);
 use Mojo::Log;
-use MCP::Constants qw(INSUFFICIENT_SCOPE INTERNAL_ERROR INVALID_PARAMS INVALID_REQUEST META_CLIENT_CAPABILITIES),
-  qw(META_CLIENT_INFO META_LOG_LEVEL META_PROTOCOL_VERSION META_SERVER_INFO METHOD_NOT_FOUND),
-  qw(MISSING_CLIENT_CAPABILITY PARSE_ERROR SUPPORTED_VERSIONS UNSUPPORTED_PROTOCOL_VERSION);
+use MCP::Constants qw(HEADER_MISMATCH INSUFFICIENT_SCOPE INTERNAL_ERROR INVALID_PARAMS INVALID_REQUEST),
+  qw(META_CLIENT_CAPABILITIES META_CLIENT_INFO META_LOG_LEVEL META_PROTOCOL_VERSION META_SERVER_INFO),
+  qw(METHOD_NOT_FOUND MISSING_CLIENT_CAPABILITY PARSE_ERROR SUPPORTED_VERSIONS UNSUPPORTED_PROTOCOL_VERSION);
 use MCP::Prompt;
 use MCP::Resource;
 use MCP::ResourceTemplate;
@@ -262,7 +262,13 @@ sub _handle_tools_call ($self, $params, $id, $context) {
   my $args = $params->{arguments} // {};
   return _jsonrpc_error(INVALID_PARAMS, "Tool '$name' not found", $id)
     unless my $tool = first { $_->name eq $name } @{$self->_tools($context)};
-  if (my $err = $self->_check_scope($tool, $context, $id)) { return $err }
+  if (my $err       = $self->_check_scope($tool, $context, $id)) { return $err }
+  if (my $transport = $context->transport) {
+    if (my $message = $transport->validate_tool_call($tool, $args, $context)) {
+      $context->status(400);
+      return _jsonrpc_error(HEADER_MISMATCH, $message, $id);
+    }
+  }
   return _jsonrpc_error(INVALID_PARAMS, 'Invalid arguments', $id) unless ref $args eq 'HASH';
 
   # Arguments that fail the input schema are tool execution errors, so the model can correct them

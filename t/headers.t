@@ -8,6 +8,7 @@ use MCP::Client;
 use MCP::Constants qw(HEADER_MISMATCH INVALID_PARAMS META_CLIENT_CAPABILITIES META_PROTOCOL_VERSION),
   qw(METHOD_NOT_FOUND PROTOCOL_VERSION UNSUPPORTED_PROTOCOL_VERSION);
 use MCP::Server;
+use MCP::Tool;
 
 my $server = MCP::Server->new;
 
@@ -32,6 +33,17 @@ $server->tool(
   name => "Ünicode",
   code => sub ($tool, $args) {
     return 'unicode';
+  }
+);
+
+$server->on(
+  tools => sub ($server, $tools, $context) {
+    push @$tools,
+      MCP::Tool->new(
+      name         => 'dynamic',
+      input_schema => {type => 'object', properties => {region => {type => 'string', 'x-mcp-header' => 'Region'}}},
+      code         => sub ($tool, $args) {'dynamic'}
+      );
   }
 );
 
@@ -158,6 +170,19 @@ subtest 'Parameter headers' => sub {
   call('search', {notes => undef}, {'Mcp-Param-Notes' => ''})
     ->status_is(400)
     ->json_is('/error/message' => 'Unexpected Mcp-Param-Notes header');
+};
+
+subtest 'Parameter headers (tool added by event)' => sub {
+  call('dynamic', {region => 'eu'}, {'Mcp-Param-Region' => 'eu'})
+    ->status_is(200)
+    ->json_is('/result/content/0/text' => 'dynamic');
+
+  call('dynamic', {region => 'eu'}, {'Mcp-Param-Region' => 'us'})
+    ->status_is(400)
+    ->json_is('/error/code'    => HEADER_MISMATCH)
+    ->json_is('/error/message' => 'Mcp-Param-Region header does not match the request body');
+
+  call('dynamic', {region => 'eu'}, {})->status_is(400)->json_is('/error/message' => 'Missing Mcp-Param-Region header');
 };
 
 subtest 'Parameter headers (client)' => sub {

@@ -1,31 +1,16 @@
 package MCP::Skill;
 use Mojo::Base 'MCP::Primitive', -signatures;
 
-use Carp qw(croak);
-use CPAN::Meta::YAML;
+use Carp        qw(croak);
 use Digest::SHA qw(sha256_hex);
 use List::Util  qw(sum0);
 use MCP::Resource;
 use Mojo::File;
-use Mojo::JSON qw(false true);
 use Mojo::Util qw(decode url_escape);
 use Mojolicious::Types;
+use YAML::PP;
 
 use constant {MAX_FILES => 512, MAX_SIZE => 16_777_216};
-
-# Values the YAML parser would silently read differently than the parsers used by MCP clients
-use constant AMBIGUOUS => qr/
-  ^[ ]*(?:-[ ]+)*
-  (?:(?:"[^"]*"|'[^']*'|[^\s"'\#-][^:\n]*):[ \t]+)?
-  (?:
-    [\[{&*!?|>%@`].*                                         # Collections, references, tags, and unusual block scalars
-    | (?:null|true|false|yes|no|on|off)                      # Null and booleans
-    | (?!\d+(?:\.\d+){2,}\s*$)[-+.\d][-+.\d:_eEoTZ ]*        # Numbers and dates, but not version numbers
-    | 0x[\da-f_]+ | [-+]?\.(?:inf|nan)                       # More numbers
-    | "(?:[^"\\]|\\[nt"\\])*\\[^nt"\\].*                     # Uncommon escape sequences
-  )
-  [ \t]*(?:\#.*)?$
-/imx;
 
 has frontmatter => sub { {} };
 has 'path';
@@ -88,36 +73,14 @@ sub match ($self, $uri) {
 
 sub uri ($self) { 'skill://' . ($self->frontmatter->{name} // '') . '/SKILL.md' }
 
-sub _check_blocks ($yaml) {
-  while ($yaml =~ s/^([ ]*)([^\n]*:[ \t]+)([>|])-?[ \t]*\n((?:\1[ ]+[^\n]*\n|[ \t]*\n)*)/$1$2''\n/m) {
-    my ($style, $text) = ($3, $4);
-
-    # The YAML parser loses blank lines, and extra indentation in folded text
-    $text =~ s/\s+\z/\n/;
-    return undef if $text =~ /\n[ \t]*\n/ || $text =~ /\A[ \t]*\n/;
-    my ($indent) = $text =~ /\A([ ]*)/;
-    return undef if $style eq '>' && $text =~ /^$indent[ \t]/m;
-  }
-  return $yaml;
-}
-
 sub _parse ($file) {
   croak qq{Invalid encoding in "$file"} unless defined(my $text = decode 'UTF-8', $file->slurp);
   $text =~ s/\r\n/\n/g;
-  croak qq{Missing frontmatter in "$file"} unless $text =~ /\A---[ \t]*\n(.*?\n)---[ \t]*(?:\n|\z)/s;
-  my $yaml = $1;
+  croak qq{Missing frontmatter in "$file"} unless my ($yaml) = $text =~ /\A---[ \t]*\n(.*?\n)---[ \t]*(?:\n|\z)/s;
 
-  my $rest = _check_blocks($yaml);
-  croak qq{Unsupported block text in the frontmatter of "$file", use a quoted value instead} unless defined $rest;
-
-  # The YAML parser has no booleans, but clients use them for fields such as "user-invocable"
-  my %booleans;
-  $booleans{$1} = $2 eq 'true' ? true : false while $rest =~ s/^([\w-]+):[ \t]+(true|false)[ \t]*(?:#.*)?$//m;
-  croak qq{Unsupported value in the frontmatter of "$file", use quotes: $&} if $rest =~ AMBIGUOUS;
-
-  my $docs = eval { CPAN::Meta::YAML->read_string("---\n$yaml") };
-  croak qq{Invalid frontmatter in "$file": $@} unless $docs && @$docs == 1 && ref $docs->[0] eq 'HASH';
-  return {%{$docs->[0]}, %booleans};
+  my @docs = eval { YAML::PP->new(boolean => 'JSON::PP')->load_string($yaml) };
+  croak qq{Invalid frontmatter in "$file": $@} unless @docs == 1 && ref $docs[0] eq 'HASH';
+  return $docs[0];
 }
 
 1;
@@ -176,17 +139,6 @@ Load all files from L</"path"> into memory, except for hidden ones, or throw an 
 Changes made to the files later on are not picked up until this method is called again.
 
 The directory needs to have the same name as the skill, and may contain up to C<512> files with a total size of 16MiB.
-Only a subset of YAML is supported for the frontmatter, and to make sure that clients see the same values, everything
-that could be mistaken for something other than a string has to be quoted. The exception are C<true> and C<false> as
-values of top-level fields.
-
-  ---
-  name: code-review
-  description: "Review code: correctness, tests, and compatibility"
-  user-invocable: true
-  metadata:
-    version: "1.0"
-  ---
 
 =head2 match
 

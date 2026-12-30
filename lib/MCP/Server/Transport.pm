@@ -5,6 +5,8 @@ has 'server';
 
 sub notifications ($self) {1}
 
+sub validate_tool_call ($self, $tool, $args, $context) {undef}
+
 1;
 
 =encoding utf8
@@ -44,6 +46,13 @@ L<MCP::Server::Transport> implements the following methods.
   my $bool = $transport->notifications;
 
 True when the transport can push server-to-client notifications outside an in-flight response.
+
+=head2 validate_tool_call
+
+  my $message = $transport->validate_tool_call($tool, $args, $context);
+
+Returns an error message if the transport has a reason to reject a tool call, such as headers that do not match the
+arguments. Always returns C<undef> by default.
 
 =head1 SEE ALSO
 

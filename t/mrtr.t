@@ -8,6 +8,7 @@ use MCP::Client;
 use MCP::Constants qw(MISSING_CLIENT_CAPABILITY);
 use MCP::Server;
 use Mojo::JSON qw(true);
+use Mojo::Promise;
 
 my $deploy = sub ($tool, $args) {
   my $context = $tool->context;
@@ -57,6 +58,17 @@ $server->tool(
   name => 'ask',
   code => sub ($tool, $args) {
     return $tool->input_required({input => $args});
+  }
+);
+
+$server->tool(
+  name => 'ask_async',
+  code => sub ($tool, $args) {
+    my $context = $tool->context;
+    return Mojo::Promise->timer(0.01)->then(sub {
+      $context->notify_progress(1) if $args->{progress};
+      return $tool->input_required({input => {method => 'elicitation/create', params => {}}});
+    });
   }
 );
 
@@ -190,6 +202,27 @@ subtest 'Client capabilities' => sub {
     'sampling with tools missing';
 
   $client->capabilities({elicitation => {}});
+};
+
+subtest 'Client capabilities (asynchronous)' => sub {
+  my $ask = sub ($progress) {
+    my $request = $client->capabilities({})
+      ->build_request('tools/call', {name => 'ask_async', arguments => {progress => $progress}});
+    $request->{params}{_meta}{progressToken} = 'p1';
+
+    my ($code, $type);
+    my $cb = $client->ua->on(
+      start => sub ($ua, $tx) {
+        $tx->on(finish => sub ($tx) { ($code, $type) = ($tx->res->code, $tx->res->headers->content_type) });
+      }
+    );
+    my $response = $client->send_request($request);
+    $client->ua->unsubscribe(start => $cb);
+    return $response->{error}{code}, $code, $type =~ s/;.*//r;
+  };
+
+  is_deeply [$ask->(0)], [MISSING_CLIENT_CAPABILITY, 400, 'application/json'],  'right status';
+  is_deeply [$ask->(1)], [MISSING_CLIENT_CAPABILITY, 200, 'text/event-stream'], 'stream was already open';
 };
 
 subtest 'Resource cache hints' => sub {

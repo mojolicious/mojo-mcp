@@ -9,7 +9,7 @@ use MCP::Client;
 use MCP::Server;
 use MCP::Skill;
 use Mojo::File qw(curfile tempdir);
-use Mojo::JSON qw(false true);
+use Mojo::JSON qw(to_json);
 use Mojo::Util qw(b64_decode encode);
 
 my $dir = curfile->sibling('skills', 'code-review');
@@ -167,24 +167,15 @@ subtest 'Frontmatter' => sub {
     return eval { MCP::Skill->new(path => $dir)->load->frontmatter->{value} } // $@;
   };
 
-  is $value->('value: true story'),          'true story', 'plain';
-  is $value->('value: 1.2.3'),               '1.2.3',      'version';
-  is $value->('value: "1.0" # comment'),     '1.0',        'quoted number';
-  is $value->("value: >-\n  true\n  [a] b"), 'true [a] b', 'folded';
-  is $value->("value: |\n  a\n    b"),       "a\n  b\n",   'literal';
-  is_deeply $value->('value: true'),            true,  'true';
-  is_deeply $value->('value: false # comment'), false, 'false';
-  is $value->('value: "true"'),     'true', 'quoted boolean';
-  is ref $value->('value: "true"'), '',     'quoted boolean is a string';
-  is_deeply $value->("value:\n  - a\n  - b"), ['a', 'b'], 'list';
+  is $value->('value: 1.2.3'),                     '1.2.3',         'version';
+  is $value->('value: "1.0"'),                     '1.0',           'quoted number';
+  is $value->("value: >\n  a\n  b\n\n  c\n    d"), "a b\nc\n  d\n", 'folded';
+  is $value->("value: |\n  a\n\n    b"),           "a\n\n  b\n",    'literal';
+  is_deeply $value->('value: [a, "b"]'), ['a', 'b'], 'list';
+  is_deeply $value->('value: {a: null}'), {a => undef}, 'map';
 
-  for my $yaml ('1.0', 'True', 'Yes', 'null', '2024-01-01', '12:30', '0x1f', '[a, b]', '{a: b}', '*a', '"\u00e9"') {
-    like $value->("value: $yaml"), qr/Unsupported value in the frontmatter/, "$yaml is ambiguous";
-  }
-  like $value->("value:\n  a: true"),         qr/Unsupported value in the frontmatter/, 'nested boolean is ambiguous';
-  like $value->("value: >\n  a\n\n  b"),      qr/Unsupported block text/,               'folded with blank line';
-  like $value->("value: >\n  a\n    b\n  c"), qr/Unsupported block text/,               'folded with indentation';
-  like $value->("value: |\n  a\n\n  b"),      qr/Unsupported block text/,               'literal with blank line';
+  # Types have to survive on the way to the client
+  is to_json($value->('value: [5, "5", true, "true", yes]')), '[5,"5",true,"true","yes"]', 'JSON types';
 };
 
 done_testing;

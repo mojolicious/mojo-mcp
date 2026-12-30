@@ -18,15 +18,21 @@
   - Added support for resource update notifications, with a notify_resource_updated method in MCP::Server.
   - Added support for the Skills extension, with a new MCP::Skill class, a skill method, skills attribute and event in
     MCP::Server, and get_skill and list_skills methods in MCP::Client. Note that the extension is still in beta.
+  - Added YAML::PP as a dependency, for the frontmatter of skills.
   - Added icons, meta, and title attributes to MCP::Primitive.
   - Added annotations and size attributes to MCP::Resource.
   - Added extensions attribute to MCP::Server.
   - Added a validate_header_params method to MCP::Tool.
+  - Added a validate_tool_call method to MCP::Server::Transport.
   - Resources that return undef are now answered with an INVALID_PARAMS error, instead of a result without content.
   - Fixed a bug in MCP::Client where header values with leading or trailing spaces were not encoded.
   - Fixed a bug in MCP::Server::Context where request_state accepted state with additional characters at the end.
   - Fixed bugs in MCP::Server::Transport::HTTP where invalid Base64 in routing headers was accepted, and trailing
     whitespace was not ignored.
+  - Fixed a bug in MCP::Server::Transport::HTTP where Mcp-Param-* headers were not validated for tools added by the
+    tools event.
+  - Fixed a bug in MCP::Server::Transport::HTTP where errors from asynchronous primitives were sent with status 200. The
+    event stream is now only opened once there is something to send, or after the heartbeat interval.
   - Fixed a bug in MCP::Tool where structured_result replaced error results that did not match the output schema.
   - Fixed a bug where Mcp-Param-* headers for nullable booleans and integers were not compared correctly.
 

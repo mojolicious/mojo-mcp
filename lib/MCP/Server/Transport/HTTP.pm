@@ -49,6 +49,26 @@ sub notify_all ($self, $method, $params = {}) {
   return 1;
 }
 
+sub validate_tool_call ($self, $tool, $args, $context) {
+  return undef if $context->legacy;
+
+  for my $param (@{$tool->header_params}) {
+    my $name   = "Mcp-Param-$param->{name}";
+    my $value  = _arg_value($args, $param->{path});
+    my $header = _header($context->controller, $name);
+
+    if (!defined $value) {
+      return "Unexpected $name header" if defined $header;
+      next;
+    }
+    return "Missing $name header"                         unless defined $header;
+    return "Invalid $name header"                         unless defined($header = _decode_header($header));
+    return "$name header does not match the request body" unless _match_value($param->{type}, $header, $value);
+  }
+
+  return undef;
+}
+
 sub _arg_value ($args, $path) {
   my $value = $args;
   for my $key (@$path) {
@@ -86,7 +106,7 @@ sub _check_headers ($self, $c, $data) {
     return 'Mcp-Name header does not match the request body' unless $name eq ($params->{$key} // '');
   }
 
-  return $method eq 'tools/call' ? $self->_check_params($c, $params) : undef;
+  return undef;
 }
 
 sub _check_origin ($self, $c) {
@@ -94,27 +114,6 @@ sub _check_origin ($self, $c) {
   return 1 unless my $origins = $self->origins;
   return $origins->($c, $origin) ? 1 : 0 if ref $origins eq 'CODE';
   return first { $_ eq $origin } @$origins;
-}
-
-sub _check_params ($self, $c, $params) {
-  return undef unless my $tool = first { $_->name eq ($params->{name} // '') } @{$self->server->tools};
-  my $args = $params->{arguments} // {};
-
-  for my $param (@{$tool->header_params}) {
-    my $name   = "Mcp-Param-$param->{name}";
-    my $value  = _arg_value($args, $param->{path});
-    my $header = _header($c, $name);
-
-    if (!defined $value) {
-      return "Unexpected $name header" if defined $header;
-      next;
-    }
-    return "Missing $name header"                         unless defined $header;
-    return "Invalid $name header"                         unless defined($header = _decode_header($header));
-    return "$name header does not match the request body" unless _match_value($param->{type}, $header, $value);
-  }
-
-  return undef;
 }
 
 sub _decode_header ($value) {
@@ -128,7 +127,11 @@ sub _decode_header ($value) {
 sub _finish ($c, $context, $response) {
   return undef if $context->is_cancelled;
   $context->stream(undef);
-  return _write($c, $response)->finish;
+
+  # The status can only be changed as long as nothing has been sent
+  my $status = $context->status // 200;
+  return $c->render(json => $response, status => $status) if $status != 200 && !$c->stash->{'mcp.stream'};
+  return _write(_open_stream($c), $response)->finish;
 }
 
 sub _handle ($self, $data, $context) {
@@ -171,7 +174,7 @@ sub _handle_request ($self, $c, $data, $legacy = undef) {
 
   # Async
   if (blessed($result) && $result->isa('Mojo::Promise')) {
-    _stream($c, $context);
+    $self->_stream($c, $context);
     return $result->then(sub { _finish($c, $context, $_[0]) });
   }
 
@@ -184,7 +187,7 @@ sub _handle_request ($self, $c, $data, $legacy = undef) {
   # Sync
   my $status = $context->status // 200;
   return $c->render(json => $result, status => $status) if $status != 200 || !@{$context->buffer};
-  _stream($c, $context);
+  $self->_stream($c, $context);
   return _finish($c, $context, $result);
 }
 
@@ -221,6 +224,7 @@ sub _match_value ($type, $header, $value) {
 }
 
 sub _open_stream ($c) {
+  return $c if $c->stash->{'mcp.stream'}++;
   $c->inactivity_timeout(0);
   $c->res->headers->header('X-Accel-Buffering' => 'no');
   return $c->write_sse;
@@ -231,11 +235,23 @@ sub _scopes ($self, $c) {
   return ($c->stash('mcp.auth') // {})->{scopes} // [];
 }
 
-sub _stream ($c, $context) {
-  _open_stream($c);
-  $c->on(finish => sub { $context->stream(undef)->cancel if $context->stream });
+sub _stream ($self, $c, $context) {
+  $c->render_later;
+  $c->inactivity_timeout(0);
+
+  # Open the stream only when there is something to send, so errors can still have the right status
+  my $id;
+  if (my $interval = $self->heartbeat) {
+    $id = Mojo::IOLoop->recurring($interval => sub { _open_stream($c)->write_sse({comment => 'keepalive'}) });
+  }
+  $c->on(
+    finish => sub {
+      Mojo::IOLoop->remove($id)       if $id;
+      $context->stream(undef)->cancel if $context->stream;
+    }
+  );
   return $context->stream(sub ($notification) {
-    _write($c, $notification);
+    _write(_open_stream($c), $notification);
   })->flush;
 }
 
@@ -299,9 +315,9 @@ authenticated.
   my $seconds = $http->heartbeat;
   $http       = $http->heartbeat(30);
 
-Interval in seconds at which a keep-alive comment is sent on each open subscription stream. Defaults to C<30>; set
-to C<0> to disable. Useful when running behind reverse proxies that close idle connections. Only used when
-L</"streaming"> is enabled.
+Interval in seconds at which a keep-alive comment is sent on subscription streams, and while waiting for asynchronous
+results. Defaults to C<30>; set to C<0> to disable. Useful when running behind reverse proxies that close idle
+connections.
 
 =head2 metadata_url
 
@@ -364,6 +380,13 @@ True when L</"streaming"> is enabled, false otherwise.
 
 Send a JSON-RPC notification to every subscription that asked for it. Returns true on success, or C<undef> when
 L</"streaming"> is disabled.
+
+=head2 validate_tool_call
+
+  my $message = $http->validate_tool_call($tool, $args, $context);
+
+Returns an error message if the C<Mcp-Param-*> headers of the request do not match the arguments, or C<undef> if they
+do.
 
 =head1 SEE ALSO
 
