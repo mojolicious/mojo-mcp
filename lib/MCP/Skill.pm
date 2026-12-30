@@ -6,7 +6,7 @@ use Digest::SHA qw(sha256_hex);
 use List::Util  qw(sum0);
 use MCP::Resource;
 use Mojo::File;
-use Mojo::Util qw(decode url_escape);
+use Mojo::Util qw(decode url_escape url_unescape);
 use Mojolicious::Types;
 use YAML::PP;
 
@@ -14,6 +14,18 @@ use constant {MAX_FILES => 512, MAX_SIZE => 16_777_216};
 
 has frontmatter => sub { {} };
 has 'path';
+
+sub directory ($self, $uri) {
+  my $root = $self->_root;
+  return undef unless $uri eq $root || index($uri, "$root/") == 0;
+
+  my %children;
+  for my $file (grep { index($_, "$uri/") == 0 } keys %{$self->{files} // {}}) {
+    my ($name, $is_dir) = substr($file, length "$uri/") =~ m!^([^/]+)(/?)!;
+    $children{"$uri/$name"} = $is_dir ? _directory("$uri/$name") : $self->match($file);
+  }
+  return keys %children ? [map { $children{$_}->entry } sort keys %children] : undef;
+}
 
 sub entry ($self) {
   my $files = $self->{files} // {};
@@ -42,11 +54,16 @@ sub load ($self) {
   croak qq{Skill "$dir" is not named like its directory} unless $name eq $dir->basename;
 
   # Everything is kept in memory, so the content can never disagree with the digests
+  my $types = Mojolicious::Types->new;
+  $types->type(md => 'text/markdown');
   my %files;
   for my $file (@$files) {
-    my $path    = join '/', map { url_escape $_ } @{$file->to_rel($dir)->to_array};
-    my $content = $file->slurp;
-    $files{"skill://$name/$path"} = {content => $content, digest => 'sha256:' . sha256_hex($content)};
+    my $path      = join '/', map { url_escape $_ } @{$file->to_rel($dir)->to_array};
+    my $content   = $file->slurp;
+    my $mime_type = $types->file_type($path)
+      // (defined decode('UTF-8', $content) ? 'text/plain' : 'application/octet-stream');
+    $files{"skill://$name/$path"}
+      = {content => $content, digest => 'sha256:' . sha256_hex($content), mime_type => $mime_type};
   }
   $self->{files} = \%files;
 
@@ -56,22 +73,31 @@ sub load ($self) {
 sub match ($self, $uri) {
   return undef unless my $file = ($self->{files} // {})->{$uri};
 
-  my $content = $file->{content};
-  my $text    = decode 'UTF-8', $content;
-  my $types   = Mojolicious::Types->new;
-  $types->type(md => 'text/markdown');
-
+  my $content     = $file->{content};
+  my $frontmatter = $uri eq $self->uri ? $self->frontmatter : {};
   return MCP::Resource->new(
     cache_scope => $self->cache_scope,
     cache_ttl   => $self->cache_ttl,
-    code        => sub ($resource) { $text // $resource->binary_resource($content) },
-    mime_type   => $types->file_type($uri) // (defined $text ? 'text/plain' : 'application/octet-stream'),
+    code        => sub ($resource) { decode('UTF-8', $content) // $resource->binary_resource($content) },
+    description => $frontmatter->{description},
+    mime_type   => $file->{mime_type},
+    name        => $frontmatter->{name} // _name($uri),
     scopes      => $self->scopes,
+    size        => length $content,
     uri         => $uri
   );
 }
 
-sub uri ($self) { 'skill://' . ($self->frontmatter->{name} // '') . '/SKILL.md' }
+sub uri ($self) { $self->_root . '/SKILL.md' }
+
+sub _directory ($uri) {
+  return MCP::Resource->new(description => undef, mime_type => 'inode/directory', name => _name($uri), uri => $uri);
+}
+
+sub _name ($uri) {
+  my $bytes = url_unescape $uri =~ s!^.*/!!r;
+  return decode('UTF-8', $bytes) // $bytes;
+}
 
 sub _parse ($file) {
   croak qq{Invalid encoding in "$file"} unless defined(my $text = decode 'UTF-8', $file->slurp);
@@ -82,6 +108,8 @@ sub _parse ($file) {
   croak qq{Invalid frontmatter in "$file": $@} unless @docs == 1 && ref $docs[0] eq 'HASH';
   return $docs[0];
 }
+
+sub _root ($self) { 'skill://' . ($self->frontmatter->{name} // '') }
 
 1;
 
@@ -124,6 +152,14 @@ Path of the skill directory.
 =head1 METHODS
 
 L<MCP::Skill> inherits all methods from L<MCP::Primitive> and implements the following new ones.
+
+=head2 directory
+
+  my $entries = $skill->directory('skill://code-review');
+  my $entries = $skill->directory('skill://code-review/references');
+
+Descriptions of all files and directories directly below the given directory in the format used by the protocol, or
+C<undef> if there is no such directory. Directories have the MIME type C<inode/directory>.
 
 =head2 entry
 

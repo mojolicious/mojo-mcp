@@ -1,5 +1,5 @@
 
-0.16  UNRELEASED
+1.00  UNRELEASED
   - Tool arguments that do not match the input schema are now reported as a tool execution error with isError set, as
     the specification requires, instead of an INVALID_PARAMS error, so the model can correct them. Arguments that are
     not an object are still answered with INVALID_PARAMS.
@@ -20,9 +20,20 @@
     change for custom transports.
   - The notify_list_changed method of MCP::Server now returns the number of notified clients. This is a breaking
     change.
-  - The validate_input and validate_output methods of MCP::Tool, and the validate_input method of MCP::Prompt, now return
-    true if the value is valid, instead of true if it is not. This is a breaking change.
+  - The validate_input and validate_output methods of MCP::Tool, and the validate_input method of MCP::Prompt, now
+    return true if the value is valid, instead of true if it is not. This is a breaking change.
   - The listen method of MCP::Client now throws an exception if the request fails. This is a breaking change.
+  - The headers, ua, and url attributes of MCP::Client have been moved to MCP::Client::Transport::HTTP, and are
+    available with the new transport attribute. This is a breaking change. The constructor still accepts them.
+  - MCP::Client now throws MCP::Client::Exception objects with the code and data of the error. This is a breaking
+    change for code that does not treat exceptions as strings.
+  - The blocking methods of MCP::Client now run the global event loop, and throw an exception if it is already running.
+    This is a breaking change for code that uses them inside of web applications.
+  - Requests made with MCP::Client now time out after 60 seconds, as recommended by the specification. This is a
+    breaking change for slow requests, which can use the new request_timeout attribute, or the timeout option of the
+    call_tool, get_prompt, and read_resource methods.
+  - The call_tool method of MCP::Client now throws an exception if structured content does not match the output schema
+    of a tool known from list_tools. This is a breaking change.
   - Invalid JSON is now answered with a JSON-RPC error over HTTP too, and errors no longer have an id if there is none,
     as the specification requires. This is a breaking change.
   - Added support for the Mcp-Param-* headers declared with x-mcp-header to MCP::Client. Tools with invalid annotations
@@ -34,17 +45,28 @@
     method in MCP::Primitive, and a complete method in MCP::Client.
   - Added support for resource update notifications, with a notify_resource_updated method in MCP::Server.
   - Added support for the Skills extension, with a new MCP::Skill class, a skill method, skills attribute and event in
-    MCP::Server, and get_skill and list_skills methods in MCP::Client. Note that the extension is still in beta.
+    MCP::Server, and get_skill, list_skills, and read_directory methods in MCP::Client. Note that the
+    extension is still in beta.
+  - Added non-blocking variants for all methods of MCP::Client that make requests, such as call_tool_p.
+  - Added client transports for stdio servers, and for MCP::Server objects in the same process, with new
+    MCP::Client::Transport, MCP::Client::Transport::HTTP, MCP::Client::Transport::Memory, and
+    MCP::Client::Transport::Stdio classes, and command and server options for MCP::Client.
+  - Added elicitation attribute to MCP::Client, to answer input requests automatically.
+  - Added progress option to the call_tool, get_prompt, and read_resource methods of MCP::Client.
+  - Added support for paginated lists to MCP::Client. All list methods now return the whole list, instead of only the
+    first page.
+  - Added an MCP::Implementation base class for MCP::Client and MCP::Server, with new description, icons, title, and
+    website_url attributes.
   - Added YAML::PP as a dependency, for the frontmatter of skills.
   - Added icons, meta, and title attributes to MCP::Primitive.
   - Added annotations and size attributes to MCP::Resource.
   - Added extensions attribute to MCP::Server.
-  - Added a validate_header_params method to MCP::Tool.
+  - Added resource_result and validate_header_params methods to MCP::Tool.
   - Added an MCP::Exception class, which can be thrown to answer a request with a specific JSON-RPC error.
   - Added an MCP::Headers module with the format of the Mcp-Name and Mcp-Param-* headers.
   - Added add_subscription and remove_subscription methods, and a subscriptions attribute to MCP::Server.
   - Added filter_resources and notify methods to MCP::Server::Subscription.
-  - Added a missing_capabilities method to MCP::Server::Context.
+  - Added input_response and missing_capabilities methods to MCP::Server::Context.
   - Added a cache_hints method to MCP::Primitive, and entry methods to MCP::Prompt, MCP::Resource,
     MCP::ResourceTemplate, and MCP::Tool.
   - Added can_notify, handle_notification, prepare_request, and validate_tool_call methods to MCP::Server::Transport.

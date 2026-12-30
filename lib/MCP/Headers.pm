@@ -71,7 +71,7 @@ MCP::Headers - Mcp-* header format
 =head1 DESCRIPTION
 
 L<MCP::Headers> implements the format of the C<Mcp-Name> and C<Mcp-Param-*> headers, which repeat parts of a JSON-RPC
-request for gateways. It is shared by L<MCP::Client> and L<MCP::Server::Transport::HTTP>.
+request for gateways. It is shared by L<MCP::Client::Transport::HTTP> and L<MCP::Server::Transport::HTTP>.
 
 =head1 FUNCTIONS
 

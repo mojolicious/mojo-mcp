@@ -108,7 +108,7 @@ subtest 'Scopes' => sub {
   eval { $client->read_resource('secret://1') };
   like $@, qr/Error -32003: Insufficient scope/, 'right error';
 
-  $client->headers({'X-Scopes' => 'mcp:secret'});
+  $client->transport->headers({'X-Scopes' => 'mcp:secret'});
   is $client->read_resource('secret://1')->{contents}[0]{text},      'Secret 1', 'right contents';
   is $client->list_resource_templates->{resourceTemplates}[2]{name}, 'secret',   'template is listed';
   is_deeply $server->oauth_metadata->{scopes_supported}, ['mcp:secret'], 'scopes supported';

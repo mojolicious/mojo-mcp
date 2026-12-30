@@ -26,12 +26,12 @@ revision currently implemented is `2026-07-28`.
   * Notifications for list changes (tools, prompts, resources) and resource updates
   * OAuth scopes for tools, prompts, resources and skills
   * Scalable with pre-forking web server and async tools using promises
-  * HTTP client for testing
+  * Blocking and non-blocking client for testing, with HTTP, stdio and in-memory transports
   * Can be embedded in Mojolicious web apps
 
-Not supported yet: pagination, tasks, and MCP Apps. The roots, sampling and logging client features are deprecated in
-this revision and are not implemented. New OAuth clients should use client ID metadata documents, since dynamic client
-registration is deprecated as well.
+Not supported yet: pagination in the server, tasks, and MCP Apps. The roots, sampling and logging client features are
+deprecated in this revision and are not implemented. New OAuth clients should use client ID metadata documents, since
+dynamic client registration is deprecated as well.
 
 ## Installation
 

@@ -39,6 +39,15 @@ sub has_scope ($self, @needed) {
   return 1;
 }
 
+sub input_response ($self, $name) {
+  my $response = ($self->input_responses // {})->{$name};
+  return undef unless ref $response eq 'HASH';
+
+  # Only elicitation has an action, sampling can have a list as content too
+  return undef if exists $response->{action} && ref($response->{content} // {}) ne 'HASH';
+  return $response;
+}
+
 sub is_cancelled ($self) { $self->{cancelled} ? 1 : 0 }
 
 sub missing_capabilities ($self, $requests) {
@@ -331,6 +340,13 @@ delivered.
   my $bool = $context->has_scope('mcp:read', 'mcp:write');
 
 Returns true if every given scope is present in L</"scopes">, or if L</"scopes"> is C<undef> (no restriction).
+
+=head2 input_response
+
+  my $response = $context->input_response('confirm');
+
+A single response from L</"input_responses">, or C<undef> if there is none with this name, or it is malformed.
+Everything inside of it comes from the client too, so check it like any other user input.
 
 =head2 is_cancelled
 

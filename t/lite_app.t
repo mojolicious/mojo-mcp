@@ -126,7 +126,7 @@ subtest 'MCP endpoint' => sub {
   };
 
   subtest 'Tool call (with HTTP header)' => sub {
-    $client->ua->once(
+    $client->transport->ua->once(
       start => sub ($ua, $tx) {
         $tx->req->headers->header('MCP-Custom-Header' => 'TestHeaderWorks');
       }
@@ -233,7 +233,7 @@ subtest 'MCP endpoint' => sub {
   };
 
   subtest 'Get prompt (with HTTP header)' => sub {
-    $client->ua->once(
+    $client->transport->ua->once(
       start => sub ($ua, $tx) {
         $tx->req->headers->header('MCP-Custom-Header' => 'TestHeaderWorks');
       }

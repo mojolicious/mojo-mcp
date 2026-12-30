@@ -1,5 +1,5 @@
 package MCP::Server;
-use Mojo::Base 'Mojo::EventEmitter', -signatures;
+use Mojo::Base 'MCP::Implementation', -signatures;
 
 use Crypt::PRNG qw(random_bytes);
 use List::Util  qw(first min);
@@ -30,13 +30,14 @@ use constant LISTS => {
 };
 
 use constant METHODS => {
-  'completion/complete'  => '_handle_complete',
-  'prompts/get'          => '_handle_prompts_get',
-  'resources/read'       => '_handle_resources_read',
-  'server/discover'      => '_handle_discover',
-  'skills/get'           => '_handle_skills_get',
-  'subscriptions/listen' => '_handle_listen',
-  'tools/call'           => '_handle_tools_call'
+  'completion/complete'      => '_handle_complete',
+  'prompts/get'              => '_handle_prompts_get',
+  'resources/directory/read' => '_handle_directory_read',
+  'resources/read'           => '_handle_resources_read',
+  'server/discover'          => '_handle_discover',
+  'skills/get'               => '_handle_skills_get',
+  'subscriptions/listen'     => '_handle_listen',
+  'tools/call'               => '_handle_tools_call'
 };
 
 has cache_scope => 'public';
@@ -53,7 +54,6 @@ has state_secret       => sub { random_bytes(32) };
 has state_timeout      => 300;
 has subscriptions      => sub { [] };
 has tools              => sub { [] };
-has version            => '1.0.0';
 
 sub add_subscription ($self, $subscription) {
   push @{$self->subscriptions}, $subscription;
@@ -194,11 +194,21 @@ sub _handle_complete ($self, $params, $id, $context) {
   return $primitive->complete($name, $value, $args, $context);
 }
 
+sub _handle_directory_read ($self, $params, $id, $context) {
+  my $uri = $params->{uri} // '';
+  for my $skill (@{$self->_primitives('skills', $context)}) {
+    next unless my $entries = $skill->directory($uri);
+    $self->_check_scope($skill, $context);
+    return {resources => $entries}, $skill->cache_hints;
+  }
+  _invalid_params("Directory '$uri' not found");
+}
+
 sub _handle_discover ($self, $params, $id, $context) {
   my $notify = $context->transport->can_notify;
-  my $skills = $self->_has('skills');
 
-  my $capabilities = {extensions => {%{$self->extensions}, $skills ? ('io.modelcontextprotocol/skills' => {}) : ()}};
+  my $capabilities = {extensions => {%{$self->extensions}}};
+  $capabilities->{extensions}{'io.modelcontextprotocol/skills'} = {directoryRead => true} if $self->_has('skills');
   $capabilities->{$_}                   = {$notify ? (listChanged => true) : ()} for @{$self->_kinds};
   $capabilities->{resources}{subscribe} = true if $capabilities->{resources} && $notify;
   $capabilities->{completions}          = {}
@@ -355,7 +365,7 @@ sub _response ($self, $result, $hints, $id, $context) {
 
   my $type = $result->{resultType} // 'complete';
   my %new  = (%$result, ($hints && $type eq 'complete' ? %$hints : ()), resultType => $type);
-  $new{_meta} = {%{$result->{_meta} // {}}, META_SERVER_INFO() => {name => $self->name, version => $self->version}};
+  $new{_meta} = {%{$result->{_meta} // {}}, META_SERVER_INFO() => $self->implementation};
   return {jsonrpc => '2.0', id => $id, result => \%new};
 }
 
@@ -428,7 +438,7 @@ L<MCP::Server> is an MCP (Model Context Protocol) server.
 
 =head1 EVENTS
 
-L<MCP::Server> inherits all events from L<Mojo::EventEmitter> and emits the following new ones.
+L<MCP::Server> inherits all events from L<MCP::Implementation> and emits the following new ones.
 
 =head2 prompts
 
@@ -452,7 +462,7 @@ Emitted whenever the list of resources is accessed.
 
   $server->on(skills => sub ($server, $skills, $context) { ... });
 
-Emitted whenever the list of skills is accessed, which includes reading resources.
+Emitted whenever the list of skills is accessed, which includes reading resources and directories.
 
 =head2 tools
 
@@ -462,7 +472,7 @@ Emitted whenever the list of tools is accessed.
 
 =head1 ATTRIBUTES
 
-L<MCP::Server> implements the following attributes.
+L<MCP::Server> inherits all attributes from L<MCP::Implementation> and implements the following new ones.
 
 =head2 cache_scope
 
@@ -580,16 +590,9 @@ Active L<MCP::Server::Subscription> objects of this process.
 
 An array reference containing registered tools.
 
-=head2 version
-
-  my $version = $server->version;
-  $server     = $server->version('1.0.0');
-
-The version of the server.
-
 =head1 METHODS
 
-L<MCP::Server> inherits all methods from L<Mojo::EventEmitter> and implements the following new ones.
+L<MCP::Server> inherits all methods from L<MCP::Implementation> and implements the following new ones.
 
 =head2 add_subscription
 

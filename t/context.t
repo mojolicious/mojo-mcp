@@ -31,6 +31,25 @@ subtest 'Request state' => sub {
   is $unseal->($expired), $invalid, 'expired';
 };
 
+subtest 'Input responses' => sub {
+  is(MCP::Server::Context->new->input_response('a'), undef, 'no responses');
+
+  my $context
+    = MCP::Server::Context->new(input_responses => {a => {action => 'accept'}, b => 'accept', c => ['accept']});
+  is_deeply $context->input_response('a'), {action => 'accept'}, 'right response';
+  is $context->input_response('b'), undef, 'string';
+  is $context->input_response('c'), undef, 'array';
+  is $context->input_response('d'), undef, 'missing';
+};
+
+subtest 'Malformed input responses' => sub {
+  my $responses = {a => {action => 'accept', content => 'x'}, b => {action => 'decline'}, c => {content => [{}]}};
+  my $context   = MCP::Server::Context->new(input_responses => $responses);
+  is $context->input_response('a'), undef, 'content is not an object';
+  is_deeply $context->input_response('b'), {action  => 'decline'}, 'no content';
+  is_deeply $context->input_response('c'), {content => [{}]},      'sampling content can be a list';
+};
+
 subtest 'Log levels' => sub {
   my @levels = qw(debug info notice warning error critical alert emergency);
   for my $i (0 .. $#levels) {

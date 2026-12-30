@@ -4,7 +4,7 @@ use Test::More;
 
 use MCP::Client;
 use MCP::Constants qw(INTERNAL_ERROR INVALID_PARAMS INVALID_REQUEST META_CLIENT_CAPABILITIES META_CLIENT_INFO),
-  qw(PARSE_ERROR);
+  qw(META_SERVER_INFO PARSE_ERROR);
 use MCP::Exception;
 use MCP::Server;
 use MCP::Server::Context;
@@ -56,6 +56,15 @@ subtest 'Metadata' => sub {
   is $resource->{size}, 23, 'resource size';
 };
 
+subtest 'Server info' => sub {
+  my $info = sub ($server) { handle($server, 'tools/list')->{result}{_meta}{+META_SERVER_INFO} };
+  is_deeply $info->(MCP::Server->new), {name => 'PerlServer', version => '1.0.0'}, 'only required values';
+
+  my %values = (description => 'Test server', icons => [{src => 'https://example.com/a.png'}], title => 'Test');
+  is_deeply $info->(MCP::Server->new(%values, name => 'test', version => '2.0', website_url => 'https://example.com')),
+    {%values, name => 'test', version => '2.0', websiteUrl => 'https://example.com'}, 'all values';
+};
+
 subtest 'Capabilities' => sub {
   my $capabilities = sub ($server) { handle($server, 'server/discover')->{result}{capabilities} };
   is_deeply $capabilities->(MCP::Server->new), {extensions => {}}, 'no capabilities';
@@ -71,7 +80,8 @@ subtest 'Capabilities' => sub {
   is_deeply $capabilities->($server),
     {completions => {}, extensions => {}, prompts => {}, resources => {}, tools => {}}, 'primitives added by events';
   $server->on(skills => sub { });
-  is_deeply $capabilities->($server)->{extensions}, {'io.modelcontextprotocol/skills' => {}}, 'skills extension';
+  is_deeply $capabilities->($server)->{extensions}, {'io.modelcontextprotocol/skills' => {directoryRead => true}},
+    'skills extension';
 };
 
 subtest 'Discovery' => sub {

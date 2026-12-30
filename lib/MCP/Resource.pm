@@ -21,8 +21,9 @@ sub binary_resource ($self, $data) {
 sub call ($self, $context) { return $self->_call($context) }
 
 sub entry ($self) {
-  my $info = {uri => $self->uri, name => $self->name, description => $self->description, mimeType => $self->mime_type};
-  return $self->_entry($info, annotations => $self->annotations, size => $self->size);
+  my $info     = {uri => $self->uri, name => $self->name, mimeType => $self->mime_type};
+  my %optional = (annotations => $self->annotations, description => $self->description, size => $self->size);
+  return $self->_entry($info, %optional);
 }
 
 sub text_resource ($self, $text) {

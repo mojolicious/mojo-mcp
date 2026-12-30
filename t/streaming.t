@@ -139,11 +139,11 @@ subtest 'Resource updated' => sub {
   is $updates[0]{method},                               'notifications/resources/updated', 'notification method';
   is $updates[0]{params}{_meta}{+META_SUBSCRIPTION_ID}, $ack->{params}{_meta}{+META_SUBSCRIPTION_ID}, 'subscription id';
 
-  $client->headers({'X-Scopes' => 'mcp:secret'});
+  $client->transport->headers({'X-Scopes' => 'mcp:secret'});
   ($ack, @updates) = $listen->($uris);
   is_deeply [map { $_->{params}{uri} } @updates], ['file:///secret', 'user://sri', 'file:///report'],
     'scope has been granted';
-  $client->headers({});
+  $client->transport->headers({});
 };
 
 subtest 'List changed (no subscriptions)' => sub {

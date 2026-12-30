@@ -9,7 +9,7 @@ use MCP::Client;
 use MCP::Server;
 use MCP::Skill;
 use Mojo::File qw(curfile tempdir);
-use Mojo::JSON qw(to_json);
+use Mojo::JSON qw(to_json true);
 use Mojo::Util qw(b64_decode encode);
 
 my $dir = curfile->sibling('skills', 'code-review');
@@ -25,6 +25,7 @@ $files->child('empty.txt')->spew('');
 $files->child('data.bin')->spew("\x00\xff\xfe");
 $files->child('100% a b.json')->spew('{}');
 $files->child('.hidden')->spew('hidden');
+$files->child('a b')->make_path->child('c')->make_path->child('d.txt')->spew('d');
 $server->skill(path => $files, scopes => ['mcp:files'], meta => {'com.example/foo' => 'bar'});
 
 any '/mcp' => $server->to_action({
@@ -47,8 +48,9 @@ sub verify ($entry) {
 
 subtest 'Capabilities' => sub {
   my $capabilities = $client->discover->{capabilities};
-  is_deeply $capabilities->{extensions}, {'io.modelcontextprotocol/skills' => {}}, 'extension advertised';
-  is_deeply $capabilities->{resources},  {},                                       'resources advertised';
+  is_deeply $capabilities->{extensions}, {'io.modelcontextprotocol/skills' => {directoryRead => true}},
+    'extension advertised';
+  is_deeply $capabilities->{resources}, {}, 'resources advertised';
 };
 
 subtest 'List' => sub {
@@ -97,25 +99,72 @@ subtest 'Read' => sub {
   }
 };
 
+subtest 'Directory' => sub {
+  my $result = $client->read_directory('skill://code-review');
+  is $result->{cacheScope}, 'public', 'cache scope';
+  is $result->{ttlMs},      60_000,   'cache ttl';
+  is_deeply $result->{resources},
+    [
+    {
+      uri         => 'skill://code-review/SKILL.md',
+      name        => 'code-review',
+      description => 'Review code: correctness ♥ tests',
+      mimeType    => 'text/markdown',
+      size        => -s $dir->child('SKILL.md')
+    },
+    {uri => 'skill://code-review/references', name => 'references', mimeType => 'inode/directory'}
+    ],
+    'direct children';
+
+  my $checklist = $dir->child('references', 'checklist.md');
+  is_deeply $client->read_directory('skill://code-review/references')->{resources},
+    [{
+    uri      => 'skill://code-review/references/checklist.md',
+    name     => 'checklist.md',
+    mimeType => 'text/markdown',
+    size     => -s $checklist
+    }],
+    'subdirectory';
+
+  my @invalid = map {"skill://code-review$_"} qw(/ /SKILL.md /missing /ref /references/ /references/.. s);
+  for my $uri (@invalid, '', 'skill:', 'skill:/', 'skill://', 'skill://code', 'file:///') {
+    eval { $client->read_directory($uri) };
+    like $@, qr/Error -32602: Directory '\Q$uri\E' not found/, qq{right error for "$uri"};
+  }
+
+  eval { $client->read_directory('skill://files') };
+  like $@, qr/Error -32003: Insufficient scope/, 'right error';
+};
+
 subtest 'Scopes and special files' => sub {
   eval { $client->get_skill('skill://files/SKILL.md') };
   like $@, qr/Error -32003: Insufficient scope/, 'right error';
   eval { $client->read_resource('skill://files/SKILL.md') };
   like $@, qr/Error -32003: Insufficient scope/, 'right error';
 
-  $client->headers({'X-Scopes' => 'mcp:files'});
+  $client->transport->headers({'X-Scopes' => 'mcp:files'});
   is scalar @{$client->list_skills->{skills}}, 2, 'both skills are listed';
   my $result = $client->get_skill('skill://files/SKILL.md');
   is $result->{cacheScope}, 'private', 'cache scope';
   is_deeply $result->{skill}{_meta},       {'com.example/foo' => 'bar'},                      'metadata';
   is_deeply $result->{skill}{frontmatter}, {name => 'files', description => 'Special files'}, 'right frontmatter';
   is_deeply [map { $_->{uri} } @{$result->{skill}{resources}}],
-    ['skill://files/100%25%20a%20b.json', 'skill://files/SKILL.md', 'skill://files/data.bin',
-    'skill://files/empty.txt'], 'right files';
+    [
+    'skill://files/100%25%20a%20b.json', 'skill://files/SKILL.md',
+    'skill://files/a%20b/c/d.txt',       'skill://files/data.bin',
+    'skill://files/empty.txt'
+    ],
+    'right files';
   verify($result->{skill});
 
   is $client->read_resource('skill://files/data.bin')->{contents}[0]{mimeType}, 'application/octet-stream',
     'right MIME type';
+  $result = $client->read_directory('skill://files');
+  is $result->{cacheScope}, 'private', 'cache scope';
+  is_deeply [map { $_->{name} } @{$result->{resources}}], ['100% a b.json', 'files', 'a b', 'data.bin', 'empty.txt'],
+    'right names';
+  is $client->read_directory('skill://files/a%20b')->{resources}[0]{uri}, 'skill://files/a%20b/c', 'nested directory';
+
   is_deeply $server->oauth_metadata->{scopes_supported}, ['mcp:files'], 'scopes supported';
 };
 
@@ -127,7 +176,7 @@ subtest 'Snapshot' => sub {
 
   $server->skills->[1]->load;
   my $after = $client->get_skill('skill://files/SKILL.md')->{skill};
-  is $after->{resources}[3]{size}, 7, 'new size';
+  is $after->{resources}[4]{size}, 7, 'new size';
   verify($after);
 };
 
@@ -136,6 +185,15 @@ subtest 'Per-caller skills' => sub {
   is_deeply $client->list_skills->{skills}, [], 'no skills';
   eval { $client->read_resource('skill://files/SKILL.md') };
   like $@, qr/Error -32602: Resource 'skill:\/\/files\/SKILL.md' not found/, 'right error';
+  eval { $client->read_directory('skill://files') };
+  like $@, qr/Error -32602: Directory 'skill:\/\/files' not found/, 'right error';
+  $server->unsubscribe(skills => $cb);
+
+  my $other = $tmp->child('other')->make_path;
+  $other->child('SKILL.md')->spew("---\nname: other\ndescription: Other\n---\n");
+  my $skill = MCP::Skill->new(path => $other)->load;
+  $cb = $server->on(skills => sub ($server, $skills, $context) { push @$skills, $skill });
+  is $client->read_directory('skill://other')->{resources}[0]{name}, 'other', 'added by the event';
   $server->unsubscribe(skills => $cb);
 };
 

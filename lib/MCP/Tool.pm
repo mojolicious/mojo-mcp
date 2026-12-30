@@ -58,6 +58,17 @@ sub resource_link_result ($self, $uri, $options = {}, $is_error = 0) {
   return _result($content, $is_error);
 }
 
+sub resource_result ($self, $uri, $data, $options = {}, $is_error = 0) {
+  my $binary    = $options->{binary};
+  my $mime_type = $options->{mime_type} // ($binary ? 'application/octet-stream' : 'text/plain');
+  my $content   = {
+    type        => 'resource',
+    resource    => {uri => $uri, mimeType => $mime_type, $binary ? (blob => b64_encode($data, '')) : (text => "$data")},
+    annotations => $options->{annotations} // {}
+  };
+  return _result($content, $is_error);
+}
+
 sub structured_result ($self, $data, $is_error = 0) {
   return $self->text_result('Structured content does not match the output schema', 1)
     unless $is_error || $self->validate_output($data);
@@ -320,6 +331,37 @@ Specifies the MIME type of the resource, defaults to C<text/plain>.
   name => 'Resource Name'
 
 Name of the resource.
+
+=back
+
+=head2 resource_result
+
+  my $result = $tool->resource_result($uri, $text, $options, $is_error);
+  my $result = $tool->resource_result($uri, $bytes, {binary => 1}, $is_error);
+
+Returns a result with the content of a resource in the expected format, optionally marking it as an error.
+
+These options are currently available:
+
+=over 2
+
+=item annotations
+
+  annotations => {audience => ['user']}
+
+Annotations for the resource.
+
+=item binary
+
+  binary => 1
+
+The content is bytes instead of text.
+
+=item mime_type
+
+  mime_type => 'text/html'
+
+Specifies the MIME type of the resource, defaults to C<text/plain>, or C<application/octet-stream> for bytes.
 
 =back
 

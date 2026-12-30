@@ -250,7 +250,7 @@ subtest 'Parameter headers (client)' => sub {
   my $client = MCP::Client->new(ua => $t->ua, url => $t->ua->server->url->path('/mcp'));
 
   my @sent;
-  my $cb   = $client->ua->on(start => sub ($ua, $tx) { push @sent, $tx->req->headers->to_hash });
+  my $cb   = $client->transport->ua->on(start => sub ($ua, $tx) { push @sent, $tx->req->headers->to_hash });
   my $args = {exact => \0, query => ' ♥ ', limit => 10, pretty => \1, notes => undef, filter => {tag => ' padded '}};
   is $client->call_tool('search', $args)->{content}[0]{text}, 'searched', 'tool call result';
   is_deeply [map { $_->{'Mcp-Method'} } @sent], ['tools/call', 'tools/list', 'tools/call'], 'schema has been fetched';
@@ -265,7 +265,7 @@ subtest 'Parameter headers (client)' => sub {
   is $sent[0]{'Mcp-Param-Query'},  '=?base64?IOKZpSA=?=',     'Unicode is encoded';
   is $sent[0]{'Mcp-Param-Tag'},    '=?base64?IHBhZGRlZCA=?=', 'padding is encoded';
 
-  $client->ua->unsubscribe(start => $cb);
+  $client->transport->ua->unsubscribe(start => $cb);
 };
 
 subtest 'Invalid arguments (client)' => sub {

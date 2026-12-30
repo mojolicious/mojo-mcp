@@ -96,6 +96,9 @@ The name and description are how a model decides to call the tool, so write them
 human reader. The L<input schema|MCP::Tool/"input_schema"> is enforced before your code runs, so C<$args> is always
 valid by the time you see it. Returning a plain string is shorthand for a text result.
 
+Clients may show your server to a human too, and there are a few more attributes to help with that, such as
+L<MCP::Implementation/"title">, L<MCP::Implementation/"description">, and L<MCP::Implementation/"icons">.
+
 =head2 Talking to your server
 
 L<MCP::Server/"to_stdio"> speaks JSON-RPC on standard input and output, so you can drive the server by hand. Every
@@ -162,24 +165,39 @@ Clients reach it with the Streamable HTTP transport, so the same JSON travels in
 
 =head2 Testing
 
-L<MCP::Client> is conformant on the wire, so pointing it at a L<Test::Mojo> application tests a server the way a real
-client sees it.
+L<MCP::Client> can talk directly to your L<MCP::Server> object, which is all you need to test tools, prompts and
+resources.
 
   use Mojo::Base -strict, -signatures;
 
   use Test::More;
-  use Test::Mojo;
   use MCP::Client;
+  use MCP::Server;
 
-  my $t      = Test::Mojo->new('MyApp');
-  my $client = MCP::Client->new(ua => $t->ua, url => $t->ua->server->url->path('/mcp'));
+  my $server = MCP::Server->new;
+  $server->tool(name => 'greet', code => sub ($tool, $args) {"Hello $args->{name}!"});
 
-  my $result = $client->call_tool('perldoc', {module => 'Mojo::JSON'});
-  like $result->{content}[0]{text}, qr/Minimalistic JSON/, 'documentation found';
+  my $client = MCP::Client->new(server => $server);
+  my $result = $client->call_tool('greet', {name => 'Perl'});
+  is $result->{content}[0]{text}, 'Hello Perl!', 'right greeting';
+
+  eval { $client->call_tool('missing') };
+  is $@->code, -32602, 'no such tool';
 
   done_testing;
 
-Sharing the user agent with L<Test::Mojo> keeps requests inside the process, so no port is ever bound.
+To include authentication and everything else about HTTP, use it together with L<Test::Mojo>. Sharing the user agent
+keeps requests inside the process, so you do not have to start a web server.
+
+  my $t      = Test::Mojo->new('MyApp');
+  my $client = MCP::Client->new(ua => $t->ua, url => '/mcp');
+
+And a stdio server can be tested the way a real client would start it.
+
+  my $client = MCP::Client->new(command => ['perl', 'server.pl']);
+
+There are callbacks for everything interactive, such as L<progress reports|MCP::Client/"call_tool"> and
+L<questions for the user|MCP::Client/"elicitation">.
 
 =head2 Validating arguments
 
@@ -217,7 +235,8 @@ types.
   return $tool->image_result($png, {mime_type => 'image/png'});
   return $tool->audio_result($wav);
 
-  # Pointer to a resource, instead of its content
+  # Content of a resource, or just a pointer to it
+  return $tool->resource_result('file:///perl/config', $text);
   return $tool->resource_link_result('file:///perl/config', {name => 'perl_config'});
 
 Anything the model could react to belongs in the result with the error flag set, such as a name that does not exist
@@ -328,7 +347,8 @@ they are about.
   $server->skill(path => '/home/sri/skills/code-review');
 
 The directory has to contain a C<SKILL.md> file, and is read once at startup, so restart the server after making
-changes. See L<MCP::Skill/"load"> for the details. Not every client supports this extension of the protocol yet.
+changes. Clients can also list the files of every directory. See L<MCP::Skill/"load"> for the details. Not every
+client supports this extension of the protocol yet.
 
 =head2 Non-blocking tools
 
@@ -450,7 +470,7 @@ calls it again with the answer.
     code         => sub ($tool, $args) {
       my $context = $tool->context;
       my $state   = $context->request_state;
-      my $confirm = ($context->input_responses // {})->{confirm} // {};
+      my $confirm = $context->input_response('confirm') // {};
       if ($state && $confirm->{action}) {
         my $ok = $confirm->{action} eq 'accept' && $confirm->{content}{ok};
         return $tool->text_result($ok ? "Deleted $state->{name}" : 'Nothing has been deleted');

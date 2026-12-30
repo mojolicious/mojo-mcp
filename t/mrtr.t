@@ -13,7 +13,7 @@ use Mojo::Promise;
 my $deploy = sub ($tool, $args) {
   my $context = $tool->context;
   my $state   = $context->request_state;
-  my $confirm = ($context->input_responses // {})->{confirm} // {};
+  my $confirm = $context->input_response('confirm') // {};
   return $tool->text_result("Deployed $state->{target}") if $state && ($confirm->{action} // '') eq 'accept';
   return $tool->input_required(
     {
@@ -211,13 +211,13 @@ subtest 'Client capabilities (asynchronous)' => sub {
     $request->{params}{_meta}{progressToken} = 'p1';
 
     my ($code, $type);
-    my $cb = $client->ua->on(
+    my $cb = $client->transport->ua->on(
       start => sub ($ua, $tx) {
         $tx->on(finish => sub ($tx) { ($code, $type) = ($tx->res->code, $tx->res->headers->content_type) });
       }
     );
     my $response = $client->send_request($request);
-    $client->ua->unsubscribe(start => $cb);
+    $client->transport->ua->unsubscribe(start => $cb);
     return $response->{error}{code}, $code, $type =~ s/;.*//r;
   };
 

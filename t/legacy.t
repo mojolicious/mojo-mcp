@@ -4,13 +4,12 @@ use Test::More;
 
 use Mojolicious::Lite;
 use Test::Mojo;
+use MCP::Client;
 use MCP::Constants qw(HEADER_MISMATCH META_CLIENT_CAPABILITIES META_PROTOCOL_VERSION METHOD_NOT_FOUND),
   qw(PROTOCOL_VERSION);
 use MCP::Server;
 use Mojo::File qw(curfile);
 use Mojo::JSON qw(true);
-use lib curfile->dirname->child('lib')->to_string;
-use MCPStdioTest;
 
 my $server = MCP::Server->new(name => 'LegacyServer', version => '2.0.0');
 $server->tool(
@@ -158,28 +157,25 @@ subtest 'Capabilities' => sub {
 subtest 'Stdio' => sub {
   plan skip_all => 'set TEST_STDIO to enable this test (developer only!)' unless $ENV{TEST_STDIO} || $ENV{TEST_ALL};
 
-  my $test = MCPStdioTest->new;
-  $test->run($^X, curfile->dirname->child('apps', 'stdio.pl')->to_string);
+  my $client = MCP::Client->new(command => [$^X, curfile->sibling('apps', 'stdio.pl')->to_string]);
 
-  my $res = $test->send({jsonrpc => '2.0', id => 1, method => 'initialize', params => {}});
+  my $res = $client->send_request({jsonrpc => '2.0', id => 1, method => 'initialize', params => {}});
   is $res->{id},                       1,            'request id';
   is $res->{result}{protocolVersion},  '2025-11-25', 'protocol version';
   is $res->{result}{serverInfo}{name}, 'PerlServer', 'server name';
 
   $res
-    = $test->send({
+    = $client->send_request({
     jsonrpc => '2.0', id => 2, method => 'tools/call', params => {name => 'echo', arguments => {msg => 'hi'}}
     });
   is $res->{id}, 2, 'request id';
   is_deeply $res->{result}{content}, [{text => 'Echo: hi', type => 'text'}], 'tool call result';
 
-  $test->send({jsonrpc => '2.0', id => 3, method => 'initialize', params => {protocolVersion => '2025-03-26'}});
-  $res = $test->send({jsonrpc => '2.0', id => 4, method => 'tools/call', params => {name => 'version'}});
-  is $res->{result}{content}[0]{text}, '2025-03-26', 'version from handshake';
-  is $test->request('tools/call', {name => 'version'})->{result}{content}[0]{text}, PROTOCOL_VERSION,
-    'current requests still work';
-
-  ok $test->stop, 'process stopped';
+  $client->send_request({jsonrpc => '2.0', id => 3, method => 'initialize', params => {protocolVersion => '2025-03-26'}
+  });
+  $res = $client->send_request({jsonrpc => '2.0', id => 4, method => 'tools/call', params => {name => 'version'}});
+  is $res->{result}{content}[0]{text},                  '2025-03-26',     'version from handshake';
+  is $client->call_tool('version')->{content}[0]{text}, PROTOCOL_VERSION, 'current requests still work';
 };
 
 done_testing;

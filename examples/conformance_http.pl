@@ -43,11 +43,10 @@ sub roots () { return {method => 'roots/list', params => {}} }
 
 # Only accept answers of the kind that was asked for
 sub answer ($p, $name, $key) {
-  my $res = ($p->context->input_responses // {})->{$name};
-  return undef unless ref $res eq 'HASH' && ($res->{action} // '') eq 'accept' && ref $res->{content} eq 'HASH';
+  return undef unless my $res = $p->context->input_response($name);
+  return undef unless ($res->{action} // '') eq 'accept' && ref $res->{content} eq 'HASH';
   return $res->{content}{$key};
 }
-sub responses ($p) { $p->context->input_responses // {} }
 
 my $tool = sub ($name, $description, $code, %extra) {
   $server->tool(name => $name, description => $description, code => $code, %extra);
@@ -59,35 +58,19 @@ $tool->('test_audio_content', 'Audio',       sub ($t, $a) { $t->audio_result($au
 $tool->(
   'test_embedded_resource',
   'Embedded resource',
-  sub ($t, $a) {
-    return {
-      content => [{
-        type     => 'resource',
-        resource => {
-          uri      => 'test://embedded-resource',
-          mimeType => 'text/plain',
-          text     => 'This is an embedded resource content.'
-        }
-      }]
-    };
-  }
+  sub ($t, $a) { $t->resource_result('test://embedded-resource', 'This is an embedded resource content.') }
 );
 $tool->(
   'test_multiple_content_types',
   'Mixed content',
   sub ($t, $a) {
-    my $res = $t->image_result($image);
-    unshift @{$res->{content}}, {type => 'text', text => 'Multiple content types test:'};
-    push @{$res->{content}},
-      {
-      type     => 'resource',
-      resource => {
-        uri      => 'test://mixed-content-resource',
-        mimeType => 'application/json',
-        text     => to_json({test => 'data', value => 123})
-      }
-      };
-    return $res;
+    my $json    = to_json({test => 'data', value => 123});
+    my @results = (
+      $t->text_result('Multiple content types test:'),
+      $t->image_result($image),
+      $t->resource_result('test://mixed-content-resource', $json, {mime_type => 'application/json'})
+    );
+    return {content => [map { @{$_->{content}} } @results]};
   }
 );
 $tool->(
@@ -127,7 +110,7 @@ $tool->('test_trigger_prompt_change', 'Trigger', sub ($t, $a) { $server->notify_
 $tool->(
   'test_missing_capability',
   'Needs sampling',
-  sub ($t, $a) { responses($t)->{s} ? 'Success' : $t->input_required({s => sampling('Hi')}) }
+  sub ($t, $a) { $t->context->input_response('s') ? 'Success' : $t->input_required({s => sampling('Hi')}) }
 );
 
 $tool->(
@@ -145,7 +128,7 @@ $tool->(
   'test_input_required_result_sampling',
   'MRTR sampling',
   sub ($t, $a) {
-    my $res = responses($t)->{sample_request};
+    my $res = $t->context->input_response('sample_request');
     return "Sampling result: $res->{content}{text}" if $res && ref $res->{content} eq 'HASH';
     return $t->input_required({sample_request => sampling('What is the capital of France?')});
   }
@@ -154,7 +137,7 @@ $tool->(
   'test_input_required_result_list_roots',
   'MRTR roots',
   sub ($t, $a) {
-    my $res = responses($t)->{roots_request};
+    my $res = $t->context->input_response('roots_request');
     return 'Found ' . @{$res->{roots}} . ' root(s)' if $res && ref $res->{roots} eq 'ARRAY';
     return $t->input_required({roots_request => roots()});
   }
@@ -175,10 +158,11 @@ $tool->(
   'test_input_required_result_multiple_inputs',
   'MRTR multiple',
   sub ($t, $a) {
-    my ($r, $state) = (responses($t), $t->context->request_state);
+    my $context = $t->context;
+    my ($greeting, $roots) = map { $context->input_response($_) } qw(greeting client_roots);
     my $name = answer($t, 'user_name', 'name');
-    return "Name: $name; Greeting: $r->{greeting}{content}{text}; Roots: " . @{$r->{client_roots}{roots}}
-      if $state && defined $name && $r->{greeting} && $r->{client_roots};
+    return "Name: $name; Greeting: $greeting->{content}{text}; Roots: " . @{$roots->{roots}}
+      if $context->request_state && defined $name && $greeting && $roots;
     return $t->input_required(
       {
         user_name    => form('What is your name?', name => {type => 'string'}),
@@ -208,7 +192,8 @@ $tool->(
   'test_input_required_result_capabilities',
   'MRTR capabilities',
   sub ($t, $a) {
-    return 'capabilities-ok: received ' . join(',', sort keys %{responses($t)}) if keys %{responses($t)};
+    my $responses = $t->context->input_responses // {};
+    return 'capabilities-ok: received ' . join(',', sort keys %$responses) if keys %$responses;
     my $caps = $t->context->client_capabilities // {};
     my %req;
     $req{elicit_input} = form('Input', value => {type => 'string'}) if $caps->{elicitation};

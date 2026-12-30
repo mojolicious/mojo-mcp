@@ -144,6 +144,17 @@ subtest 'Results' => sub {
   my $link    = {type => 'resource_link', uri => 'file:///a', name => 'foo', description => 'Foo'};
   is_deeply $tool->resource_link_result('file:///a', $options),
     {content => [{%$link, annotations => $annotations, mimeType => 'text/html'}], isError => false}, 'resource link';
+
+  my $resource = {uri => 'file:///a', mimeType => 'text/plain', text => 'x'};
+  is_deeply $tool->resource_result('file:///a', 'x'),
+    {content => [{type => 'resource', resource => $resource, annotations => {}}], isError => false}, 'text resource';
+
+  $resource = {uri => 'file:///a', mimeType => 'application/octet-stream', blob => '/w=='};
+  is_deeply $tool->resource_result('file:///a', "\xff", {annotations => $annotations, binary => 1}, 1),
+    {content => [{type => 'resource', resource => $resource, annotations => $annotations}], isError => true},
+    'binary resource';
+  is $tool->resource_result('file:///a', 'x', {mime_type => 'text/html'})->{content}[0]{resource}{mimeType},
+    'text/html', 'custom MIME type';
 };
 
 done_testing;
