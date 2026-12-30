@@ -81,7 +81,7 @@ subtest 'List tools' => sub {
   is $res->{result}{tools}[0]{name},              'echo',                'tool name';
   is $res->{result}{tools}[0]{description},       'Echo the input text', 'tool description';
   is $res->{result}{tools}[0]{inputSchema}{type}, 'object',              'input schema type';
-  is $res->{result}{cacheScope},                  'private',             'cache scope';
+  is $res->{result}{cacheScope},                  'public',              'cache scope';
   is $res->{result}{ttlMs},                       0,                     'cache ttl';
 
   # Already answered

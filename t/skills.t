@@ -27,7 +27,7 @@ $files->child('data.bin')->spew("\x00\xff\xfe");
 $files->child('100% a b.json')->spew('{}');
 $files->child('.hidden')->spew('hidden');
 $files->child('a b')->make_path->child('c')->make_path->child('d.txt')->spew('d');
-$skills->skill(path => $files, scopes => ['mcp:files'], meta => {'com.example/foo' => 'bar'});
+$skills->skill(path => $files, cache_ttl => 90_000, scopes => ['mcp:files'], meta => {'com.example/foo' => 'bar'});
 
 any '/mcp' => $server->to_action({
   auth => sub ($c) {
@@ -64,9 +64,9 @@ subtest 'Capabilities' => sub {
 
 subtest 'List' => sub {
   my $result = $client->request('skills/list');
-  is scalar @{$result->{skills}}, 1,          'scoped skill is hidden';
+  is scalar @{$result->{skills}}, 2,          'scoped skill is listed';
   is $result->{resultType},       'complete', 'result type';
-  is $result->{cacheScope},       'private',  'cache scope';
+  is $result->{cacheScope},       'public',   'cache scope';
   is $result->{ttlMs},            60_000,     'cache ttl';
 
   my $skill = $result->{skills}[0];
@@ -156,7 +156,6 @@ subtest 'Scopes and special files' => sub {
   like $@, qr/Error -32003: Insufficient scope/, 'right error';
 
   $client->transport->headers({'X-Scopes' => 'mcp:files'});
-  is scalar @{$client->request('skills/list')->{skills}}, 2, 'both skills are listed';
   my $result = $client->request('skills/get', {uri => 'skill://files/SKILL.md'});
   is $result->{cacheScope}, 'private', 'cache scope';
   is_deeply $result->{skill}{_meta},       {'com.example/foo' => 'bar'},                      'metadata';
@@ -178,8 +177,6 @@ subtest 'Scopes and special files' => sub {
     'right names';
   $result = $client->request('resources/directory/read', {uri => 'skill://files/a%20b'});
   is $result->{resources}[0]{uri}, 'skill://files/a%20b/c', 'nested directory';
-
-  is_deeply $server->oauth_metadata->{scopes_supported}, ['mcp:files'], 'scopes supported';
 };
 
 subtest 'Snapshot' => sub {

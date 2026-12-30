@@ -50,6 +50,13 @@
     call_tool, get_prompt, and read_resource methods.
   - The call_tool method of MCP::Client now throws an exception if structured content does not match the output schema
     of a tool known from list_tools. This is a breaking change.
+  - Primitives with scopes are now listed for callers without them, and only using them is answered with an error, so
+    clients can ask the user for more access. This is a breaking change for servers that relied on scopes to hide
+    primitives, which can use the prompts, resource_templates, resources, and tools events of MCP::Server instead. Lists
+    are now only marked as private if there is such an event.
+  - Removed the oauth_metadata method from MCP::Server, because clients request everything in scopes_supported right
+    away, and the specification wants it to be minimal. This is a breaking change. The document can be served as plain
+    JSON instead.
   - Invalid JSON is now answered with a JSON-RPC error over HTTP too, and errors no longer have an id if there is none,
     as the specification requires. This is a breaking change.
   - Added support for the Mcp-Param-* headers declared with x-mcp-header to MCP::Client. Tools with invalid annotations
@@ -89,6 +96,7 @@
   - Added input_response and missing_capabilities methods to MCP::Server::Context.
   - Added an MCP::Server::RequestState class.
   - Added a scopes attribute to MCP::Exception.
+  - Added a challenge_scopes attribute to MCP::Server::Transport::HTTP, with the scopes clients should start with.
   - Added annotations option to all result methods of MCP::Tool, and the text_prompt method of MCP::Prompt.
   - Added a cache_hints method to MCP::Primitive, and entry methods to MCP::Prompt, MCP::Resource,
     MCP::ResourceTemplate, and MCP::Tool.

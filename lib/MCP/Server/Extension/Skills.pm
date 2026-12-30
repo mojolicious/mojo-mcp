@@ -36,14 +36,11 @@ sub _get ($self, $params, $context) {
 }
 
 sub _list ($self, $params, $context) {
-  my $all    = $self->_skills($context);
-  my @listed = grep { $context->has_scope(@{$_->scopes}) } @$all;
-
-  my $is_private = $self->server->has_subscribers('resources') || grep { @{$_->scopes} } @$all;
+  my $skills = $self->_skills($context);
   return {
-    cacheScope => $is_private ? 'private' : 'public',
-    skills     => [map { $_->entry } @listed],
-    ttlMs      => min(map { $_->cache_ttl } @listed) // 0
+    cacheScope => $self->server->has_subscribers('resources') ? 'private' : 'public',
+    skills     => [map { $_->entry } @$skills],
+    ttlMs      => min(map { $_->cache_ttl } @$skills) // 0
   };
 }
 

@@ -69,9 +69,10 @@ subtest 'List' => sub {
   is_deeply $result->{resourceTemplates}[1],
     {description => 'Generic MCP resource template', name => 'async', uriTemplate => 'async://{id}'},
     'no optional fields';
-  is $result->{resourceTemplates}[2], undef,     'scoped template is hidden';
-  is $result->{cacheScope},           'private', 'cache scope';
-  is $result->{ttlMs},                0,         'cache ttl';
+  is $result->{resourceTemplates}[2]{name}, 'secret', 'scoped template is listed';
+  is $result->{resourceTemplates}[3],       undef,    'no more templates';
+  is $result->{cacheScope},                 'public', 'cache scope';
+  is $result->{ttlMs},                      0,        'cache ttl';
 
   is scalar @{$client->list_resources->{resources}}, 1, 'templates are not listed as resources';
 };
@@ -109,9 +110,9 @@ subtest 'Scopes' => sub {
   like $@, qr/Error -32003: Insufficient scope/, 'right error';
 
   $client->transport->headers({'X-Scopes' => 'mcp:secret'});
-  is $client->read_resource('secret://1')->{contents}[0]{text},      'Secret 1', 'right contents';
-  is $client->list_resource_templates->{resourceTemplates}[2]{name}, 'secret',   'template is listed';
-  is_deeply $server->oauth_metadata->{scopes_supported}, ['mcp:secret'], 'scopes supported';
+  my $result = $client->read_resource('secret://1');
+  is $result->{contents}[0]{text}, 'Secret 1', 'right contents';
+  is $result->{cacheScope},        'private',  'cache scope';
 };
 
 subtest 'Per-caller templates' => sub {

@@ -70,7 +70,8 @@ app->start;
 ```
 
 Authentication can be added by the web application, just like for any other route. OAuth scopes can be enforced per
-tool, prompt and resource.
+tool, prompt and resource, and clients are told which ones are missing. Everything can also be hidden or changed for
+each caller.
 
 ## Notifications
 

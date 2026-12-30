@@ -92,16 +92,6 @@ sub notify_resource_updated ($self, $uri) {
   return $self->_notify('notifications/resources/updated', {uri => $uri});
 }
 
-sub oauth_metadata ($self, %args) {
-  my %scopes;
-  for my $primitive (map {@$_} $self->tools, $self->prompts, $self->resources, $self->resource_templates) {
-    $scopes{$_} = 1 for @{$primitive->scopes};
-  }
-  my $metadata = {%args};
-  $metadata->{scopes_supported} //= [sort keys %scopes] if keys %scopes;
-  return $metadata;
-}
-
 sub primitives ($self, $kind, $context) {
   my $primitives = [@{$self->$kind}];
   $self->emit($kind, $primitives, $context);
@@ -303,12 +293,12 @@ sub _kinds ($self) {
 }
 
 sub _list ($self, $kind, $field, $context) {
-  my $all    = $self->primitives($kind, $context);
-  my @listed = grep { $context->has_scope(@{$_->scopes}) } @$all;
-  my $ttl    = min(map { $_->cache_ttl } @listed) // 0;
+  my $primitives = $self->primitives($kind, $context);
+  my $ttl        = min(map { $_->cache_ttl } @$primitives) // 0;
 
-  my $is_private = $self->has_subscribers($kind) || grep { @{$_->scopes} } @$all;
-  return {$field => [map { $_->entry } @listed]}, _cache_hints($ttl, $is_private ? 'private' : 'public');
+  # Only the events can make a list different for every caller
+  my $scope = $self->has_subscribers($kind) ? 'private' : 'public';
+  return {$field => [map { $_->entry } @$primitives]}, _cache_hints($ttl, $scope);
 }
 
 sub _load_extension ($class) {
@@ -462,25 +452,29 @@ L<MCP::Server> inherits all events from L<MCP::Implementation> and emits the fol
 
   $server->on(prompts => sub ($server, $prompts, $context) { ... });
 
-Emitted whenever the list of prompts is accessed.
+Emitted whenever the list of prompts is accessed, and can be used to change it for the current caller. See
+L<MCP/"Per-caller primitives">.
 
 =head2 resource_templates
 
   $server->on(resource_templates => sub ($server, $templates, $context) { ... });
 
-Emitted whenever the list of resource templates is accessed.
+Emitted whenever the list of resource templates is accessed, and can be used to change it for the current caller. See
+L<MCP/"Per-caller primitives">.
 
 =head2 resources
 
   $server->on(resources => sub ($server, $resources, $context) { ... });
 
-Emitted whenever the list of resources is accessed.
+Emitted whenever the list of resources is accessed, and can be used to change it for the current caller. See
+L<MCP/"Per-caller primitives">.
 
 =head2 tools
 
   $server->on(tools => sub ($server, $tools, $context) { ... });
 
-Emitted whenever the list of tools is accessed.
+Emitted whenever the list of tools is accessed, and can be used to change it for the current caller. See
+L<MCP/"Per-caller primitives">.
 
 =head1 ATTRIBUTES
 
@@ -652,17 +646,6 @@ of L</"subscriptions"> that have been notified.
 
 Send a C<notifications/resources/updated> JSON-RPC notification to all clients that subscribed to the resource with
 this URI. Returns the number of L</"subscriptions"> that have been notified.
-
-=head2 oauth_metadata
-
-  my $metadata = $server->oauth_metadata(
-    resource              => 'https://example.com/mcp',
-    authorization_servers => ['https://auth.example.com']
-  );
-
-Build an OAuth 2.0 Protected Resource Metadata document from the given fields, to be served from
-C</.well-known/oauth-protected-resource>. Unless C<scopes_supported> is provided, it is filled in with the sorted
-union of all scopes declared by registered tools, prompts, resources, and resource templates.
 
 =head2 primitives
 

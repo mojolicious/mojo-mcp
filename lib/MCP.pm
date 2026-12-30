@@ -574,32 +574,43 @@ L<auth hook|MCP::Server::Transport::HTTP/"auth"> that runs before dispatch.
       return undef unless ($c->req->headers->authorization // '') =~ /^Bearer\s+(\S+)$/;
       return undef unless my $token = validate_token($1);
       $c->stash(role => $token->{role});
-      return {principal => $token->{sub}, scopes => $token->{scopes}};
+
+      # Being allowed to write includes being allowed to read
+      my @scopes = @{$token->{scopes}};
+      push @scopes, 'mcp:read' if grep { $_ eq 'mcp:write' } @scopes;
+
+      return {principal => $token->{sub}, scopes => \@scopes};
     },
-    metadata_url => 'https://example.com/.well-known/oauth-protected-resource'
+    challenge_scopes => ['mcp:read'],
+    metadata_url     => 'https://example.com/.well-known/oauth-protected-resource'
   });
 
 Returning a false value rejects the request with a C<401> and a C<WWW-Authenticate> challenge pointing at the
 metadata document. Validating the token is yours to do, since only your application knows the authorization server.
+The same is true for scopes that include others. They are compared by name, so the hook has to return all of them.
 
-Primitives can then require scopes, which are checked on every call and hide the primitive from callers who are not
-entitled to see it.
+Primitives can then require scopes, which are checked on every call.
 
   $server->tool(name => 'delete_release', scopes => ['mcp:write'], code => sub ($tool, $args) {...});
+
+Callers without the scope still see the tool, but calling it is answered with a C<403> and a challenge that names the
+missing scopes. That is how a client learns to ask the user for more access, and then calls the tool again. If a tool
+should not be visible at all, see L</"Per-caller primitives">.
 
 Scopes are enforced against what the hook granted, so they only protect anything on a server that has one. Without
 it no request carries scopes, and a scoped primitive is as reachable as an unscoped one; over stdio, where the
 caller is whoever started the process, that is the intended behaviour.
 
-Serve the metadata document with L<MCP::Server/"oauth_metadata">, which fills in the scopes your server actually
-uses.
+The metadata document tells clients where to get a token.
 
-  get '/.well-known/oauth-protected-resource' => sub ($c) {
-    $c->render(json => $server->oauth_metadata(
-      resource              => 'https://example.com/mcp',
-      authorization_servers => ['https://auth.example.com']
-    ));
-  };
+  get '/.well-known/oauth-protected-resource' => {json => {
+    resource              => 'https://example.com/mcp',
+    authorization_servers => ['https://auth.example.com'],
+    scopes_supported      => ['mcp:read']
+  }};
+
+Clients may request everything in C<scopes_supported> right away, so only list the scopes needed to get started, just
+like in L<MCP::Server::Transport::HTTP/"challenge_scopes">. The others are requested when a tool needs them.
 
 =head2 Per-caller primitives
 
@@ -618,6 +629,31 @@ L<Mojolicious::Controller> for HTTP requests, which is only there for the HTTP t
 what the context actually says, never from what it fails to say, so an unauthenticated request ends up with the
 smallest list rather than the largest.
 
+To keep a primitive visible, but not let everybody use it, replace it with a changed copy.
+
+  $server->on(tools => sub ($server, $tools, $context) {
+    my $c    = $context->controller;
+    my $role = $c ? $c->stash('role') // '' : '';
+
+    for my $tool (@$tools) {
+
+      # More access can be requested from the user, so name the missing scope
+      if ($tool->name eq 'export_users' && $role ne 'admin') {
+        $tool = $tool->new(%$tool, scopes => ['mcp:export']);
+      }
+
+      # A new token would not help, so tell the model about the reason
+      elsif ($tool->name eq 'delete_release' && $role ne 'admin') {
+        $tool = $tool->new(%$tool, code => sub ($tool, $args) {
+          return $tool->text_result('Only admins can delete releases', {is_error => 1});
+        });
+      }
+    }
+  });
+
+Never change the objects themselves, such as with C<< $tool->scopes([...]) >>. They are shared by all requests, so the
+change would apply to every other caller as well.
+
 =head2 Caching
 
 Results that are expensive to produce and rarely change may be cached by clients and gateways, for as long as the
@@ -627,7 +663,8 @@ primitive says.
 
 Times are in milliseconds, and the default of C<0> means every result has to be revalidated. Lists derive their
 hints from the primitives in them, and are marked C<private> as soon as they could differ per caller, which is the
-case for every server using scopes or the events above, so caching never leaks one caller's view to another.
+case for every server using the events above, so caching never leaks one caller's view to another. Results of
+primitives with scopes are always C<private>.
 
 =head2 Notification streams
 

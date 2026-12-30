@@ -17,7 +17,8 @@ use constant DEBUG => $ENV{MCP_DEBUG} || 0;
 use constant LOCAL_ORIGIN => qr!^https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\z!;
 
 has 'auth';
-has heartbeat => 30;
+has challenge_scopes => sub { [] };
+has heartbeat        => 30;
 has 'metadata_url';
 has 'origins';
 has streaming => 0;
@@ -203,7 +204,9 @@ sub _stream ($self, $c, $context, $queue) {
 }
 
 sub _unauthorized ($self, $c) {
-  $c->res->headers->header('WWW-Authenticate' => $self->_challenge_header);
+  my $scopes = $self->challenge_scopes;
+  $c->res->headers->header(
+    'WWW-Authenticate' => $self->_challenge_header(@$scopes ? (scope => join(' ', @$scopes)) : ()));
   return $c->render(json => {error => 'Unauthorized'}, status => 401);
 }
 
@@ -262,6 +265,17 @@ available to handlers as L<MCP::Server::Context/"scopes"> and L<MCP::Server::Con
 is left to the application, so this is where you verify an OAuth 2.0 access token; when not set, requests are not
 authenticated.
 
+Scopes are compared by name. If one of your scopes includes another, return both of them.
+
+=head2 challenge_scopes
+
+  my $scopes = $http->challenge_scopes;
+  $http      = $http->challenge_scopes(['mcp:read']);
+
+OAuth scopes a client should request to get started, as an array reference, sent as the C<scope> parameter of the
+C<WWW-Authenticate> challenge with C<401> responses. Everything else can be requested later, when a primitive needs it.
+This is only a hint for clients, use L<MCP::Primitive/"scopes"> to require scopes. Defaults to no scopes.
+
 =head2 heartbeat
 
   my $seconds = $http->heartbeat;
@@ -278,7 +292,7 @@ connections.
 
 URL of the OAuth 2.0 Protected Resource Metadata document. When set, it is included as the C<resource_metadata>
 parameter of the C<WWW-Authenticate> challenge sent with C<401> and C<403> responses, so clients can discover the
-authorization server. Use an absolute URL so remote clients can fetch it. See L<MCP::Server/"oauth_metadata">.
+authorization server. Use an absolute URL so remote clients can fetch it. See L<MCP/"Authentication and scopes">.
 
 =head2 origins
 

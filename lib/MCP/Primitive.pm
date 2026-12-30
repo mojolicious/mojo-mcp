@@ -107,8 +107,8 @@ L<MCP::Primitive> implements the following attributes.
 
 Cache scope advertised for results derived from this primitive, either C<public> for results shared by every caller,
 or C<private> for results a gateway may only cache per caller. Defaults to C<public>, and is forced to C<private>
-whenever L</"scopes"> is not empty. Lists do not depend on this value, they are C<private> if they can be different for
-every caller.
+whenever L</"scopes"> is not empty. Lists do not depend on either value, they are C<private> if they can be different
+for every caller.
 
 =head2 cache_ttl
 
@@ -153,10 +153,13 @@ Extensions use this to attach their own information. Defaults to an empty hash r
   my $scopes = $primitive->scopes;
   $primitive = $primitive->scopes(['mcp:read', 'mcp:write']);
 
-OAuth scopes required to list or call this primitive, as an array reference; all of them must be granted. This is a
-local authorization policy layered on the HTTP transport's L<MCP::Server::Transport::HTTP/"auth"> hook, not wire-level
-MCP metadata, and is only enforced for requests that supply scopes (so it has no effect over stdio). Defaults to no
-required scopes.
+OAuth scopes required to use this primitive, as an array reference; all of them must be granted. Callers without them
+still see it in lists, so clients know what to ask the user for, but using it is answered with an error that names the
+scopes. To hide a primitive, use the events of L<MCP::Server>, see L<MCP/"Per-caller primitives">.
+
+This is a local authorization policy layered on the HTTP transport's L<MCP::Server::Transport::HTTP/"auth"> hook, not
+wire-level MCP metadata, and is only enforced for requests that supply scopes (so it has no effect over stdio). Defaults
+to no required scopes.
 
 =head2 title
 
